@@ -205,7 +205,7 @@ func (e *managerTimerEngine) poll(ctx context.Context) error {
 	}
 	a = timerObject(next, "active")
 	a["locator"] = binding["goal_locator"]
-	a["goal_digest"] = digest
+	a["goal_digest"] = snapshot.digest
 	a["submission"] = sub
 	a["request_digest"] = managerTimerInvocationDigest(sub)
 	a["phase"] = "reserve_unknown"
