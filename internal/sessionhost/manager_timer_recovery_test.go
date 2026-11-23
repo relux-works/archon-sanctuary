@@ -45,9 +45,9 @@ func TestManagerTimerRestartUncertaintyAndCleanup(t *testing.T) {
 			}
 			f.owner.primary.state = "cleared"
 			f.owner.input = InputSecurityStop
-			e.ports.snapshot = func(context.Context, string) (string, error) {
+			e.ports.snapshot = func(context.Context, string) (goalFileSnapshot, error) {
 				t.Error("recovery reread goal")
-				return "", errors.New("unexpected_read")
+				return goalFileSnapshot{}, errors.New("unexpected_read")
 			}
 			f.missingMapping = true
 			if err := e.recover(context.Background()); err != managerTimerQueueUnknown || e.ledger["active"] == nil {
@@ -83,7 +83,7 @@ func TestManagerTimerRestartAfterPreparing(t *testing.T) {
 		t.Run(where, func(t *testing.T) {
 			e, f := managerTimerEngineFixture(t)
 			if where == "pre_snapshot" {
-				e.ports.snapshot = func(context.Context, string) (string, error) { panic("fixture_crash_before_snapshot") }
+				e.ports.snapshot = func(context.Context, string) (goalFileSnapshot, error) { panic("fixture_crash_before_snapshot") }
 				crashed := false
 				func() {
 					defer func() {

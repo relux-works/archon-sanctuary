@@ -1,6 +1,7 @@
 package sessionhost
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -70,6 +71,25 @@ func TestGoalSourceBytesAndSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireGoalSnapshot(t, source, locator, "valid again")
+}
+
+// The typed timer port returns only its frozen locator and byte digest; an
+// unrelated requested path refuses. This does not authenticate a manager role
+// or qualify a native delivery route.
+func TestGoalSourceSnapshotPortBinding(t *testing.T) {
+	source, locator := goalSourceFixture(t, "private goal bytes")
+	snapshot, err := source.snapshot(context.Background(), locator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGoalSnapshot(t, source, locator, "private goal bytes")
+	if snapshot.locator != locator {
+		t.Fatal("snapshot port must preserve its frozen locator")
+	}
+	if rejected, err := source.snapshot(context.Background(), locator+".other"); err != goalConfigInvalid || rejected != (goalFileSnapshot{}) {
+		t.Fatal("snapshot port must refuse a caller-selected locator without disclosure")
+	}
+	requireGoalSnapshot(t, source, locator, "private goal bytes")
 }
 
 // Normal manager-authored file modes remain compatible with a private source

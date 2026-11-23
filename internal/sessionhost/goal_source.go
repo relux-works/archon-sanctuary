@@ -1,6 +1,7 @@
 package sessionhost
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -208,6 +209,19 @@ func (s *goalFileSource) read() (goalFileSnapshot, error) {
 	}
 	digest := sha256.Sum256(data)
 	return goalFileSnapshot{locator: s.locator, digest: hex.EncodeToString(digest[:])}, nil
+}
+
+// snapshot is the typed adapter used by the manager timer. It accepts only the
+// launch-frozen locator and returns the bounded path/digest projection; it
+// never exposes source bytes or raw filesystem errors to the scheduler.
+func (s *goalFileSource) snapshot(ctx context.Context, locator string) (goalFileSnapshot, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return goalFileSnapshot{}, goalSourceUnavailable
+	}
+	if s == nil || locator != s.locator {
+		return goalFileSnapshot{}, goalConfigInvalid
+	}
+	return s.read()
 }
 
 func (s *goalFileSource) close() error {

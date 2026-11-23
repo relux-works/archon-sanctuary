@@ -322,9 +322,8 @@ func managerTimerSubmissionBinding(submission, binding map[string]any, request a
 	if frame["thread_id"] != binding["thread_id"] || frame["codex_home"] != binding["codex_home"] {
 		return managerTimerBindingMismatch
 	}
-	quoted, _ := json.Marshal(binding["goal_locator"])
-	want := "Advance your goals: " + string(quoted) + " sha256 " + timerString(submission, "goal_digest")
-	if frame["message"] != want || request != managerTimerInvocationDigest(submission) {
+	want, err := renderGoalWake(goalFileSnapshot{locator: timerString(binding, "goal_locator"), digest: timerString(submission, "goal_digest")})
+	if err != nil || frame["message"] != want || request != managerTimerInvocationDigest(submission) {
 		return managerTimerRequestConflict
 	}
 	return nil

@@ -104,7 +104,7 @@ func managerTimerEngineFixture(t *testing.T) (*managerTimerEngine, *managerTimer
 			}
 			return o, current, nil
 		},
-		snapshot: func(context.Context, string) (string, error) {
+		snapshot: func(_ context.Context, locator string) (goalFileSnapshot, error) {
 			storedPhase("preparing")
 			f.snapshots++
 			if f.goalAfterSnapshot != "" {
@@ -114,7 +114,7 @@ func managerTimerEngineFixture(t *testing.T) (*managerTimerEngine, *managerTimer
 					f.owner.primary.state = "active"
 				}
 			}
-			return strings.Repeat("6", 64), nil
+			return goalFileSnapshot{locator: locator, digest: strings.Repeat("6", 64)}, nil
 		},
 		provider: func(ctx context.Context, frame []byte, binding map[string]any) ([]byte, error) {
 			var call map[string]any
@@ -564,9 +564,9 @@ func TestManagerTimerSharedStoreHandles(t *testing.T) {
 	e, f := managerTimerEngineFixture(t)
 	ports := e.ports
 	secondSnapshots := 0
-	ports.snapshot = func(context.Context, string) (string, error) {
+	ports.snapshot = func(context.Context, string) (goalFileSnapshot, error) {
 		secondSnapshots++
-		return "", errors.New("fixture_second_snapshot_failure")
+		return goalFileSnapshot{}, errors.New("fixture_second_snapshot_failure")
 	}
 	second, err := newManagerTimerEngine(e.store, e.gate, ports)
 	if err != nil {
@@ -601,6 +601,31 @@ func TestManagerTimerSharedStoreHandles(t *testing.T) {
 	e = reopenManagerTimerFixture(t, e)
 	if timerObject(e.ledger, "active")["phase"] != "reserve_unknown" || len(e.ledger["terminal"].([]any)) != 0 || secondSnapshots != 0 || f.snapshots != 1 || f.claims != 1 || f.counts["reserve"] != 1 {
 		t.Fatalf("shared store lost uncertainty: phase=%v terminal=%v secondSnapshots=%d calls=%v", timerObject(e.ledger, "active")["phase"], e.ledger["terminal"], secondSnapshots, f.counts)
+	}
+}
+
+// A source snapshot for another locator is rejected before provider effects;
+// the matching locator remains a valid control on an independent fixture.
+func TestManagerTimerSnapshotLocatorBinding(t *testing.T) {
+	bad, badProvider := managerTimerEngineFixture(t)
+	snapshots := 0
+	bad.ports.snapshot = func(_ context.Context, locator string) (goalFileSnapshot, error) {
+		snapshots++
+		return goalFileSnapshot{locator: locator + ".other", digest: strings.Repeat("6", 64)}, nil
+	}
+	if err := bad.poll(context.Background()); err != goalConfigInvalid {
+		t.Fatalf("mismatched snapshot locator=%v", err)
+	}
+	if snapshots != 1 || badProvider.counts["reserve"] != 0 || bad.ledger["active"] != nil || timerNumber(bad.ledger, "opportunity_high_water") != 1 {
+		t.Fatal("mismatched snapshot must consume its slot without retaining or submitting an intent")
+	}
+
+	good, goodProvider := managerTimerEngineFixture(t)
+	good.ports.snapshot = func(_ context.Context, locator string) (goalFileSnapshot, error) {
+		return goalFileSnapshot{locator: locator, digest: strings.Repeat("6", 64)}, nil
+	}
+	if err := good.poll(context.Background()); err != nil || goodProvider.counts["reserve"] != 1 {
+		t.Fatalf("matching locator positive control failed: err=%v reserve=%d", err, goodProvider.counts["reserve"])
 	}
 }
 

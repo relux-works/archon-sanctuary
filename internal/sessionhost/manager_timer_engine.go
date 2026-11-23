@@ -27,7 +27,7 @@ const (
 // qualify that actual start ordering or authenticate a real result route.
 type managerTimerPorts struct {
 	observe        func(context.Context, string) (managerTimerOwnerObservation, *managerTimerClaimObservation, error)
-	snapshot       func(context.Context, string) (string, error)
+	snapshot       func(context.Context, string) (goalFileSnapshot, error)
 	provider       func(context.Context, []byte, map[string]any) ([]byte, error)
 	verifyProvider func(map[string]any) bool
 	verifyUseful   func(map[string]any) bool
@@ -164,10 +164,21 @@ func (e *managerTimerEngine) poll(ctx context.Context) error {
 		return err
 	}
 	binding := timerObject(reg, "binding")
-	digest, err := e.ports.snapshot(ctx, timerString(binding, "goal_locator"))
-	if err != nil || managerTimerField("H", digest) != nil {
+	locator := timerString(binding, "goal_locator")
+	snapshot, err := e.ports.snapshot(ctx, locator)
+	message := ""
+	if err == nil && snapshot.locator != locator {
+		err = goalConfigInvalid
+	}
+	if err == nil {
+		message, err = renderGoalWake(snapshot)
+	}
+	if err != nil {
 		if closeErr := e.closeAttempt("no_effect", nil); closeErr != nil {
 			return closeErr
+		}
+		if _, ok := err.(goalSourceFailure); ok {
+			return err
 		}
 		if code, ok := err.(managerTimerCode); ok && managerTimerMember(string(code), "timer_source_unavailable|timer_source_invalid|timer_source_too_large|timer_source_changed|timer_frame_too_large") {
 			return code
@@ -186,9 +197,8 @@ func (e *managerTimerEngine) poll(ctx context.Context) error {
 		}
 		return err
 	}
-	quoted, _ := json.Marshal(binding["goal_locator"])
-	frame := map[string]any{"protocol": "host-codex-queue-invocation/1", "thread_id": binding["thread_id"], "codex_home": binding["codex_home"], "message": "Advance your goals: " + string(quoted) + " sha256 " + digest}
-	sub := map[string]any{"goal_digest": digest, "frame": frame}
+	frame := map[string]any{"protocol": "host-codex-queue-invocation/1", "thread_id": binding["thread_id"], "codex_home": binding["codex_home"], "message": message}
+	sub := map[string]any{"goal_digest": snapshot.digest, "frame": frame}
 	next, err = cloneManagerTimerObject(e.ledger)
 	if err != nil {
 		return err
@@ -204,6 +214,9 @@ func (e *managerTimerEngine) poll(ctx context.Context) error {
 	if _, err = managerTimerProviderCall(next, "reserve"); err != nil {
 		if closeErr := e.closeAttempt("no_effect", nil); closeErr != nil {
 			return closeErr
+		}
+		if err == managerTimerFrameTooLarge {
+			return goalConfigInvalid
 		}
 		return err
 	}
