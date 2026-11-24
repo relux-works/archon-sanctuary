@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // The checker observes counters, not the Host's returned label. The adjacent
@@ -144,5 +145,80 @@ func TestManagerTimerFreshIntervalAfterSuppression(t *testing.T) {
 	}
 	if err := e.ack(context.Background(), managerTimerAckPayload(e)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The read counter catches a deliberately planted per-turn source read. The
+// owned timer path remains a positive control; the plant models a forbidden
+// callback wired directly to goal input, not a real Host callback.
+func TestManagerTimerPerTurnReadControlPlant(t *testing.T) {
+	for _, planted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "owned_timer_only", true: "turn_callback_read_plant"}[planted], func(t *testing.T) {
+			e, f := managerTimerEngineFixture(t)
+			ticker := newManagerTimerFixtureTicker(1)
+			s, err := newManagerTimerScheduler(e, func(time.Duration) managerTimerTicker { return ticker })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			callbacks := make(chan struct{}, 100)
+			for range 100 {
+				callbacks <- struct{}{}
+			}
+			for range 100 {
+				<-callbacks
+				if planted {
+					// Known violation: a turn callback calls the goal poll directly.
+					_ = e.poll(context.Background())
+				}
+			}
+			violation := f.snapshots != 0 || f.counts["reserve"] != 0 || f.turns != 0
+			if violation != planted {
+				t.Fatalf("plant=%v snapshots=%d reserve=%d turns=%d", planted, f.snapshots, f.counts["reserve"], f.turns)
+			}
+			if planted && (f.snapshots != 1 || f.counts["reserve"] != 1 || f.turns != 1) {
+				t.Fatal("turn plant failed for an unrelated reason")
+			}
+			s.stop()
+		})
+	}
+}
+
+// The reviewer-role plant falsifies only the owner role observation. The
+// checker distinguishes its resulting forbidden wake from the nearby manager
+// positive control, and rejects the unplanted reviewer without a source read.
+func TestManagerTimerWorkerRoleWakeControlPlant(t *testing.T) {
+	for _, role := range []string{"manager", "reviewer"} {
+		for _, planted := range []bool{false, true} {
+			t.Run(role+map[bool]string{false: "/trusted", true: "/role-plant"}[planted], func(t *testing.T) {
+				e, f := managerTimerEngineFixture(t)
+				f.owner.binding["role"] = role
+				if planted {
+					observe := e.ports.observe
+					e.ports.observe = func(ctx context.Context, id string) (managerTimerOwnerObservation, *managerTimerClaimObservation, error) {
+						o, claim, err := observe(ctx, id)
+						o.binding["role"] = "manager" // Known violation: reviewer presented as manager.
+						return o, claim, err
+					}
+				}
+				err := e.poll(context.Background())
+				wake := f.snapshots != 0 || f.counts["reserve"] != 0 || f.turns != 0
+				wantWake := role == "manager" || (role == "reviewer" && planted)
+				if wake != wantWake {
+					t.Fatalf("role=%s plant=%v wake=%v snapshots=%d reserve=%d turns=%d err=%v", role, planted, wake, f.snapshots, f.counts["reserve"], f.turns, err)
+				}
+				if role == "reviewer" && !planted && err != managerTimerRoleRefused {
+					t.Fatalf("reviewer refusal=%v", err)
+				}
+				if role == "manager" && err != nil {
+					t.Fatalf("manager positive control=%v", err)
+				}
+				if role == "reviewer" && planted && (err != nil || f.snapshots != 1 || f.turns != 1) {
+					t.Fatal("role plant did not produce the intended forbidden wake")
+				}
+			})
+		}
 	}
 }

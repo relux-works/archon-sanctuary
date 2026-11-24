@@ -44,7 +44,7 @@ type managerTimerStore struct {
 	lock                                                   *os.File
 	witness                                                managerTimerStoreWitness
 	revisionHighWater, opportunityHighWater, phaseRevision int64
-	failed, closed                                         bool
+	failed, closed, schedulerActive                        bool
 	// Test-only injected failures supplement real file/directory Sync. Each
 	// returned error permanently fences this store instance before more effects.
 	durability func(string) error

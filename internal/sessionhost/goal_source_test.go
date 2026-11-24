@@ -275,6 +275,26 @@ func TestGoalSourceSnapshotIdentity(t *testing.T) {
 	}
 }
 
+// Atomic replacement after bytes are buffered but before path verification is
+// refused with no snapshot; the same reader accepts the completed replacement
+// on the next eligible read. This exercises the real read path deterministically.
+func TestGoalSourceReplacementDuringSnapshot(t *testing.T) {
+	source, locator := goalSourceFixture(t, "old bytes")
+	replacement := filepath.Join(filepath.Dir(locator), "replacement.md")
+	snapshot, err := source.readAfterData(func() {
+		if err := os.WriteFile(replacement, []byte("new bytes"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replacement, locator); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != goalSnapshotChanged || snapshot != (goalFileSnapshot{}) {
+		t.Fatalf("mid-snapshot replacement must refuse without a projection: snapshot=%+v err=%v", snapshot, err)
+	}
+	requireGoalSnapshot(t, source, locator, "new bytes")
+}
+
 // Locator validation is a syntax bound; a syntactically valid 4096-byte path
 // is not a claim that the filesystem can create it or that it is admitted.
 func TestGoalSourceLocatorBoundsAndScope(t *testing.T) {

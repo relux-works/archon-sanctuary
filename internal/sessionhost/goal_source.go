@@ -153,6 +153,13 @@ func sameGoalFileSnapshot(a, b os.FileInfo) bool {
 // against an admitted writer changing and restoring bytes between observations.
 // No raw filesystem error or file bytes escape this function.
 func (s *goalFileSource) read() (goalFileSnapshot, error) {
+	return s.readAfterData(nil)
+}
+
+// readAfterData provides a same-package synchronization point for the
+// between-read race fixture. Production reads always pass nil; this is not a
+// caller hook or a writer-exclusion guarantee.
+func (s *goalFileSource) readAfterData(afterData func()) (goalFileSnapshot, error) {
 	if s == nil {
 		return goalFileSnapshot{}, goalSourceUnavailable
 	}
@@ -193,9 +200,15 @@ func (s *goalFileSource) read() (goalFileSnapshot, error) {
 	if len(data) > goalSnapshotLimit {
 		return goalFileSnapshot{}, goalSourceTooLarge
 	}
+	if afterData != nil {
+		afterData()
+	}
 	after, err1 := f.Stat()
 	namedAfter, err2 := s.root.Lstat(s.name)
 	if err1 != nil || err2 != nil || !s.directoryCurrent() {
+		return goalFileSnapshot{}, goalSnapshotChanged
+	}
+	if !sameGoalFileSnapshot(before, after) || !sameGoalFileSnapshot(before, namedAfter) || int64(len(data)) != before.Size() {
 		return goalFileSnapshot{}, goalSnapshotChanged
 	}
 	if err := goalFileSafe(after, s.uid); err != nil {
@@ -203,9 +216,6 @@ func (s *goalFileSource) read() (goalFileSnapshot, error) {
 	}
 	if err := goalFileSafe(namedAfter, s.uid); err != nil {
 		return goalFileSnapshot{}, err
-	}
-	if !sameGoalFileSnapshot(before, after) || !sameGoalFileSnapshot(before, namedAfter) || int64(len(data)) != before.Size() {
-		return goalFileSnapshot{}, goalSnapshotChanged
 	}
 	digest := sha256.Sum256(data)
 	return goalFileSnapshot{locator: s.locator, digest: hex.EncodeToString(digest[:])}, nil
