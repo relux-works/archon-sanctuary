@@ -7,11 +7,11 @@ import (
 	"errors"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/codexadapter"
-	"github.com/relux-works/swarma-session-host/internal/fixtureadapters"
-	"github.com/relux-works/swarma-session-host/internal/runner"
-	host "github.com/relux-works/swarma-session-host/internal/sessionhost"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	"github.com/relux-works/curator-session-host/internal/runner"
+	host "github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 type Selection = host.Selection

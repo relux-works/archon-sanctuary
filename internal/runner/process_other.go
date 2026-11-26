@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/admission"
 )
 
 func preflightIdentifyV2() error { return errChildBirthUnsupported }

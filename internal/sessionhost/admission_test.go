@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/admission"
-	"github.com/relux-works/swarma-session-host/internal/fixtureadapters"
-	"github.com/relux-works/swarma-session-host/internal/sessionhost"
+	"github.com/relux-works/curator-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 type evidenceProvider struct {

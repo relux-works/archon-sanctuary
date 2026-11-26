@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/admission"
-	"github.com/relux-works/swarma-session-host/internal/runner"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/runner"
 )
 
 const MaxRecords = 32

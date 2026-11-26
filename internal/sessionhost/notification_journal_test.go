@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/localipc"
-	"github.com/relux-works/swarma-session-host/internal/runner"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/runner"
 )
 
 // This driver models local metadata/dispatch only. Its declared thread/release

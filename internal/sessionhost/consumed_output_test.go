@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/codexadapter"
-	"github.com/relux-works/swarma-session-host/internal/runner"
-	"github.com/relux-works/swarma-session-host/internal/sessionhost"
+	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 // Six maximum legal frames cross the retained bound without deadlock or loss of

@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 type factDriver struct{ descriptor ap.Descriptor }

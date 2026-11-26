@@ -3,7 +3,7 @@ package codexadapter
 import (
 	"testing"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 func TestFreshThreadRequiresObservedCreate(t *testing.T) {

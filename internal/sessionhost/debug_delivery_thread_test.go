@@ -3,7 +3,7 @@ package sessionhost
 import (
 	"testing"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 // Regression tests for a nil grant delivery and a lost native thread.

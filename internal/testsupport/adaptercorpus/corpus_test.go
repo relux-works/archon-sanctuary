@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/swarma-session-host/internal/testsupport/adaptercorpus"
+	"github.com/relux-works/curator-session-host/internal/testsupport/adaptercorpus"
 )
 
 // This checker uses independent level tables and pair enumeration. It does not
@@ -135,7 +135,7 @@ func TestOfflineImportBoundary(t *testing.T) {
 		}
 		checked++
 		for _, imp := range p.Imports {
-			if imp == "github.com/relux-works/swarma-session-host/internal/testsupport/adaptercorpus" {
+			if imp == "github.com/relux-works/curator-session-host/internal/testsupport/adaptercorpus" {
 				t.Fatalf("OFFLINE_IMPORT_BOUNDARY: %s imports %s", p.ImportPath, imp)
 			}
 		}

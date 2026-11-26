@@ -1,4 +1,4 @@
-# Local Instructions (`swarma-session-host`)
+# Local Instructions (`curator-session-host`)
 
 ## Axiloom Project Binding
 - Bound in `.axiloom.json` to **`Swarma Session Host`** (`session-host`, `proj_pg3qxlk52nvedglyx4mlqix3di`) on `http://127.0.0.1:8080`.

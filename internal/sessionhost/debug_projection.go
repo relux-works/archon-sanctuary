@@ -3,7 +3,7 @@ package sessionhost
 import (
 	"encoding/json"
 
-	"github.com/relux-works/swarma-session-host/internal/codexadapter"
+	"github.com/relux-works/curator-session-host/internal/codexadapter"
 )
 
 // These are presentation-only, fixture-qualified families. No field acquires

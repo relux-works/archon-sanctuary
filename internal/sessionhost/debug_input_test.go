@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 // inertEffector is the B fixture implementation of the private effect seam. It

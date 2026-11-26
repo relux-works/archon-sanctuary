@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/localipc"
 )
 
 // MaxOutput bounds retained unread bytes, not cumulative child output.

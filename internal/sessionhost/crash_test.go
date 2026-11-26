@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/fixtureadapters"
-	"github.com/relux-works/swarma-session-host/internal/localipc"
-	"github.com/relux-works/swarma-session-host/internal/runner"
-	"github.com/relux-works/swarma-session-host/internal/sessionhost"
+	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 // These fault barriers exist only in the test binary. The ordinary adapter's

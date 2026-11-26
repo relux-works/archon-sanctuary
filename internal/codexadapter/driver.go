@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sync"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 // Driver adapts the release-specific parser to the shared host-side boundary.

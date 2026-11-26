@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
 )
 
 func driverConfig() ap.Config {

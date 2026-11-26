@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/localipc"
-	"github.com/relux-works/swarma-session-host/internal/runner"
-	"github.com/relux-works/swarma-session-host/internal/sessionhost"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 type securityProtocol struct {

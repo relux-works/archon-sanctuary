@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/codexadapter"
-	"github.com/relux-works/swarma-session-host/internal/localipc"
-	"github.com/relux-works/swarma-session-host/internal/runner"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/runner"
 )
 
 // debugProtocolConfig mirrors the external protocol fixture setup for in-package

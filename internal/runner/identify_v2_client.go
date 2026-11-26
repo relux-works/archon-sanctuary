@@ -6,7 +6,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/localipc"
 )
 
 // identifyV2ForQualification performs one ownership exchange. It deliberately

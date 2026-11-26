@@ -7,8 +7,8 @@ import (
 	"errors"
 	"io"
 
-	"github.com/relux-works/swarma-session-host/internal/fixtureadapters"
-	"github.com/relux-works/swarma-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	"github.com/relux-works/curator-session-host/internal/localipc"
 )
 
 func Run(protocol string, input io.Reader, output io.Writer) error {

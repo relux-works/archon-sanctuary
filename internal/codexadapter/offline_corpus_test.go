@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	ap "github.com/relux-works/swarma-session-host/internal/adapterprotocol"
-	"github.com/relux-works/swarma-session-host/internal/testsupport/adaptercorpus"
+	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	"github.com/relux-works/curator-session-host/internal/testsupport/adaptercorpus"
 )
 
 const offlineSentinel = "fabricated-offline-output-only-canary"

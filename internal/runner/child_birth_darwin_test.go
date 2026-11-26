@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/admission"
 )
 
 // Two independent existing/new kernel readers agree to the microsecond for the

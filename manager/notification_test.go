@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/manager"
+	"github.com/relux-works/curator-session-host/manager"
 )
 
 func TestPublicManagerRejectsInvalidOptions(t *testing.T) {

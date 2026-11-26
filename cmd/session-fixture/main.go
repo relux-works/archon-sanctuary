@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/relux-works/swarma-session-host/internal/fixtureengine"
+	"github.com/relux-works/curator-session-host/internal/fixtureengine"
 )
 
 func main() {

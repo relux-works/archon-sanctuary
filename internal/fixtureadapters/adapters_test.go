@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/relux-works/swarma-session-host/internal/localipc"
-	"github.com/relux-works/swarma-session-host/internal/sessionhost"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 
 // The synthetic acknowledgement must bind notice ID, reference and every opaque

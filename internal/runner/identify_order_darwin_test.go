@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/swarma-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/admission"
 )
 
 type testIdentifyObservation struct {
