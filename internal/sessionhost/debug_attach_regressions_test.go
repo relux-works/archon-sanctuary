@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 )
 
 // These are the independent review's reproduction tests for the three

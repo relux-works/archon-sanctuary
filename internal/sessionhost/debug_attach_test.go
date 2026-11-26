@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 )
 
 func debugFixture(t *testing.T) *Host {
@@ -29,7 +29,7 @@ func debugFixture(t *testing.T) *Host {
 	ctx, cancel := context.WithCancel(t.Context())
 	// The fixture registers the accountable manager/owner through the private
 	// composition seam; registration is not an attachment right.
-	h := &Host{store: s, ctx: ctx, cancel: cancel, kick: make(chan struct{}, 1), debugRegistry: debugRegistry{"manager", "owner"}, state: State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{"provider", "model", "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle, DebugAttach: true, Debug: &debugMetadata{Writer: "automatic"}}}
+	h := &Host{store: s, ctx: ctx, cancel: cancel, kick: make(chan struct{}, 1), debugRegistry: debugRegistry{"manager", "owner"}, state: State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{Vendor: "provider", Model: "model", Reasoning: "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle, DebugAttach: true, Debug: &debugMetadata{Writer: "automatic"}}}
 	if err := h.openDebug(false); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestAdmissionResumeImmutabilitySkeleton(t *testing.T) {
 }
 func TestLegacyBytesAndDigestsSkeleton(t *testing.T) {
 	// Literal baseline bytes produced by State at 52e82319, before adding fields.
-	s := State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{"provider", "model", "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle}
+	s := State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{Vendor: "provider", Model: "model", Reasoning: "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle}
 	want := `{"version":1,"execution":"fixture","runner_instance":"runner","adapter":"fixture","selection":{"vendor":"provider","model":"model","reasoning":"effort"},"epoch":1,"sequence":0,"fence":"open","records":null,"stop_requested":false,"input_state":"idle","security_stopped":false}`
 	got, err := json.Marshal(s)
 	if err != nil || string(got) != want {
@@ -678,7 +678,7 @@ func TestTailSilenceExpiryDoneAwareSkeleton(t *testing.T) {
 
 func TestTerminalFactTransitionSkeleton(t *testing.T) {
 	h := debugFixture(t)
-	n := Notice{"one", "synthetic/one"}
+	n := Notice{ID: "one", Reference: "synthetic/one"}
 	h.state.Sequence = 1
 	h.state.Records = []Record{{Notice: n, Digest: digestNotice(n, h.state.Selection), Sequence: 1, State: "unknown", NativeAccepted: true, NativeSession: "thread", NativeTurn: "turn"}}
 	d := factDriver{ap.Descriptor{Version: ap.Version, ObservedRelease: "schematic", Name: "fixture", PrimaryTransport: "pipe", Capabilities: ap.Capabilities{NativeTurnIdentity: true}}}

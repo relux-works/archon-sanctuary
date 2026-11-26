@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 )
 
 // R4-F01: exercise the production driver hook, not a separate redactor.

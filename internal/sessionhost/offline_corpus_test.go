@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/localipc"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
-	"github.com/relux-works/curator-session-host/internal/testsupport/adaptercorpus"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/adaptercorpus"
 )
 
 const offlineOutputSentinel = "fabricated-offline-output-only-canary"

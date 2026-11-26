@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/relux-works/curator-session-host/internal/admission"
-	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
 

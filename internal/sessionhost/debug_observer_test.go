@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 )
 
 func TestPrediscardPayloadViewCanonicalProgressSkeleton(t *testing.T) {

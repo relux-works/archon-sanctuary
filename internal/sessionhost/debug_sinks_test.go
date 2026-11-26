@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/runner"
 )
 

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )

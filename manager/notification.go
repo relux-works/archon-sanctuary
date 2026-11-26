@@ -7,9 +7,10 @@ import (
 	"errors"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
-	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	claudedriver "github.com/relux-works/curator-runtimes/pkg/agentic/systems/claude/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	host "github.com/relux-works/curator-session-host/internal/sessionhost"
 )
@@ -72,10 +73,10 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 	switch adapterName {
 	case "json-fixture":
 		inState := host.InputState(options.InputState)
-		cfg.Adapter = fixtureadapters.Gated{Adapter: fixtureadapters.JSON{}, State: inState}
+		cfg.Adapter = fixtureadapters.Gated{NoticeAdapter: fixtureadapters.JSON{}, State: inState}
 	case "line-fixture":
 		inState := host.InputState(options.InputState)
-		cfg.Adapter = fixtureadapters.Gated{Adapter: fixtureadapters.Lines{}, State: inState}
+		cfg.Adapter = fixtureadapters.Gated{NoticeAdapter: fixtureadapters.Lines{}, State: inState}
 	case "codex":
 		cfg.ProtocolName = "codex"
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
@@ -93,6 +94,23 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 				codexadapter.DriverOptions{
 					NoticeMode:       noticeMode,
 					PermissionPolicy: options.PermissionPolicy,
+				},
+				saved,
+			)
+		}
+	case "claude", claudedriver.DriverName:
+		cfg.ProtocolName = claudedriver.DriverName
+		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
+			return claudedriver.OpenDriver(
+				ap.Config{
+					NativeRelease: options.NativeRelease,
+					Lifecycle:     ap.Create,
+					Selection: ap.Selection{
+						Provider: options.Selection.Vendor,
+						Model:    options.Selection.Model,
+						Effort:   options.Selection.Reasoning,
+					},
+					Workspace: options.Workspace,
 				},
 				saved,
 			)

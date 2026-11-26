@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
-	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/curator-session-host/internal/localipc"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )
@@ -292,7 +292,7 @@ func TestWorkReferenceStoredModeAndDigest(t *testing.T) {
 // Unknown mode and a work mode on a legacy adapter refuse before creating state
 // or touching a runner; the ordinary synthetic config remains the valid control.
 func TestUnsupportedNoticeMode(t *testing.T) {
-	cfg, _ := setup(t, fixtureadapters.Gated{Adapter: fixtureadapters.JSON{}, State: sessionhost.InputIdle}, false)
+	cfg, _ := setup(t, fixtureadapters.Gated{NoticeAdapter: fixtureadapters.JSON{}, State: sessionhost.InputIdle}, false)
 	for _, mode := range []string{"future-mode", sessionhost.WorkReference} {
 		bad := cfg
 		bad.NoticeMode = mode

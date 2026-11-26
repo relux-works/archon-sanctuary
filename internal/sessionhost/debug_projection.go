@@ -3,7 +3,7 @@ package sessionhost
 import (
 	"encoding/json"
 
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 )
 
 // These are presentation-only, fixture-qualified families. No field acquires

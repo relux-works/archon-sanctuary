@@ -10,9 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
-	"github.com/relux-works/curator-session-host/internal/fixtureadapters"
+	claudedriver "github.com/relux-works/curator-runtimes/pkg/agentic/systems/claude/sessiondriver"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/curator-session-host/internal/localipc"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
@@ -100,11 +101,19 @@ func serve(args []string, withRunner bool) int {
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
 			return codexadapter.OpenDriverWithOptions(ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, codexadapter.DriverOptions{NoticeMode: cfg.NoticeMode, PermissionPolicy: codexPolicy}, saved)
 		}
+	case "claude", claudedriver.DriverName:
+		if inputState != "" {
+			fail("synthetic_input_state_not_allowed", 2)
+		}
+		cfg.ProtocolName = claudedriver.DriverName
+		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
+			return claudedriver.OpenDriver(ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, saved)
+		}
 	default:
 		fail("unsupported_adapter", 2)
 	}
 	if cfg.Adapter != nil {
-		cfg.Adapter = fixtureadapters.Gated{Adapter: cfg.Adapter, State: sessionhost.InputState(inputState)}
+		cfg.Adapter = fixtureadapters.Gated{NoticeAdapter: cfg.Adapter, State: sessionhost.InputState(inputState)}
 	}
 	listener, err := localipc.Listen(socket)
 	if err != nil {

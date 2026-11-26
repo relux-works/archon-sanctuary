@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/codexadapter"
+	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	"github.com/relux-works/curator-session-host/internal/sessionhost"
 )

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/admission"
 	"github.com/relux-works/curator-session-host/internal/runner"
 )
@@ -34,29 +34,22 @@ func noticeMode(mode string) string {
 var scalar = regexp.MustCompile(`^[A-Za-z0-9._:/@+\-]{1,128}$`)
 
 // Selection is opaque data, not a model catalog or launch admission decision.
-type Selection struct {
-	Vendor    string `json:"vendor"`
-	Model     string `json:"model"`
-	Reasoning string `json:"reasoning"`
-}
+type Selection = ap.NoticeSelection
 
 // Notice contains a reference, never mailbox content or an arbitrary prompt.
-type Notice struct {
-	ID        string `json:"id"`
-	Reference string `json:"reference"`
-}
+type Notice = ap.Notice
 
 // InputState is a conservative observation, not proof of real harness readiness.
 // An adapter must supply idle explicitly; missing or unrecognized evidence closes input.
-type InputState string
+type InputState = ap.InputState
 
 const (
-	InputIdle         InputState = "idle"
-	InputBusy         InputState = "busy"
-	InputDraft        InputState = "draft"
-	InputApproval     InputState = "approval"
-	InputUnknown      InputState = "unknown"
-	InputSecurityStop InputState = "security-stop"
+	InputIdle         InputState = ap.InputIdle
+	InputBusy         InputState = ap.InputBusy
+	InputDraft        InputState = ap.InputDraft
+	InputApproval     InputState = ap.InputApproval
+	InputUnknown      InputState = ap.InputUnknown
+	InputSecurityStop InputState = ap.InputSecurityStop
 )
 
 func validInputState(s InputState) bool {
@@ -67,15 +60,7 @@ func validInputState(s InputState) bool {
 	return false
 }
 
-type Adapter interface {
-	Name() string
-	// InputState returns a bounded local snapshot; it must not block on I/O.
-	InputState() InputState
-	Encode(Notice, Selection) ([]byte, error)
-	// Applied inspects the bounded complete output prefix. Missing evidence is
-	// false; malformed evidence is an error, not permission to retry delivery.
-	Applied([]byte, Notice, Selection) (bool, error)
-}
+type Adapter = ap.NoticeAdapter
 
 type Record struct {
 	Notice         Notice `json:"notice"`

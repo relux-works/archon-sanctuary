@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/relux-works/curator-session-host/internal/fixtureengine"
+	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureengine"
 )
 
 func main() {

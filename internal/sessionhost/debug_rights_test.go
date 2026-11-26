@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-session-host/internal/adapterprotocol"
+	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 )
 
 // AttachUnadvertised / DetachModeCompatibility (host portion): a legacy
@@ -28,7 +28,7 @@ func TestAttachUnadvertisedAndDetachedCustody(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.close()
-	legacy := State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{"provider", "model", "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle}
+	legacy := State{Version: 1, Execution: "fixture", RunnerInstance: "runner", Adapter: "fixture", Selection: Selection{Vendor: "provider", Model: "model", Reasoning: "effort"}, Epoch: 1, Fence: "open", InputState: InputIdle}
 	if err := s.write(legacy); err != nil {
 		t.Fatal(err)
 	}
