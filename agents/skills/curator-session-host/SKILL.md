@@ -1,5 +1,5 @@
 ---
-name: curator-session-host
+name: session-host
 description: Operate and self-manage agent sessions under curator-session-host using the dynamic context-aware `curator-session-host guide` command.
 ---
 
