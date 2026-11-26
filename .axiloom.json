@@ -1,0 +1,10 @@
+{
+  "host": "http://127.0.0.1:8080",
+  "project_id": "proj_pg3qxlk52nvedglyx4mlqix3di",
+  "auth": {
+    "type": "keychain",
+    "user": "alexis",
+    "keychain_service": "axiloom",
+    "token_file": "/Users/alexis/.axiloom/token"
+  }
+}

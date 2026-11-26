@@ -172,6 +172,14 @@ source checkout. Historical SH1 extraction results do not establish prototype
 acceptance. Outstanding integration and repository-owner actions are in
 [UNRESOLVED_QUESTIONS.md](UNRESOLVED_QUESTIONS.md).
 
+## Project tracking (Axiloom)
+
+Specifications (`AXIOM`, `SPEC`), approved tooling (`CAT`, `TECH`, `TOOL`, `SVC`),
+and delivery work (`STORY`, `CHG`, `BUG`) are tracked in Axiloom via
+[`.axiloom.json`](.axiloom.json) (`session-host`, `proj_pg3qxlk52nvedglyx4mlqix3di`).
+Legacy in-repo `.task-board/` state is retired. Run `axiloom guide --with-status`
+and `axiloom validate --strict` before landing changes.
+
 [Module CI](.github/workflows/module.yml) runs Go 1.25.5 module vet and race
 tests on GitHub-hosted macOS (`macos-latest`) and Linux (`ubuntu-24.04`), using
 only this public repository. Each check records load and waits at most 120s to

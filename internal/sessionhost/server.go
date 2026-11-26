@@ -18,6 +18,7 @@ type Request struct {
 	Execution string           `json:"execution"`
 	Epoch     uint64           `json:"epoch"`
 	Notice    Notice           `json:"notice,omitempty"`
+	Offset    int              `json:"offset,omitempty"`
 	Goal      *GoalControl     `json:"goal,omitempty"`
 }
 
@@ -88,13 +89,22 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 
 func execute(ctx context.Context, timeout time.Duration, host *Host, request Request) Response {
 	state := host.Snapshot()
-	if request.Op != "status" && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
+	if request.Op != "status" && request.Op != "observe" && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
 		return Response{Code: "stale_session", State: state}
 	}
 	var err error
 	var child *runner.Response
 	switch request.Op {
 	case "status":
+	case "observe":
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		result, callErr := host.Observe(callCtx, request.Offset)
+		if callErr != nil {
+			err = callErr
+		} else {
+			child = &result
+		}
 	case "enqueue":
 		_, err = host.Enqueue(request.Notice)
 	case "hold":

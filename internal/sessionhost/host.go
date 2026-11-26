@@ -719,6 +719,21 @@ func (h *Host) Stop(ctx context.Context) (runner.Response, error) {
 	return h.client.Call(ctx, runner.Request{Op: "stop", Execution: h.cfg.Execution, Epoch: epoch})
 }
 
+// Observe queries the runner's live status and retained output buffer from offset.
+func (h *Host) Observe(ctx context.Context, offset int) (runner.Response, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		return runner.Response{}, errors.New("deadline_required")
+	}
+	if offset < 0 {
+		return runner.Response{}, errors.New("invalid_offset")
+	}
+	h.mu.Lock()
+	epoch := h.state.Epoch
+	execution := h.state.Execution
+	h.mu.Unlock()
+	return h.client.Call(ctx, runner.Request{Op: "read", Execution: execution, Epoch: epoch, Offset: offset})
+}
+
 // Close releases only the controller; it never stops the runner child.
 func (h *Host) Close() error {
 	h.closeOnce.Do(func() {

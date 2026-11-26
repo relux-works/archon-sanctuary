@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/relux-works/swarma-session-host/internal/codexadapter"
 	"github.com/relux-works/swarma-session-host/internal/fixtureadapters"
 	"github.com/relux-works/swarma-session-host/internal/localipc"
+	"github.com/relux-works/swarma-session-host/internal/runner"
 	"github.com/relux-works/swarma-session-host/internal/sessionhost"
 )
 
@@ -25,80 +25,66 @@ func fail(code string, exit int) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: swarma-session-host serve|request|profile [flags]", 2)
+		fail("usage: swarma-session-host start|serve|status|enqueue|observe|stop|request [flags]", 2)
 	}
 	switch os.Args[1] {
-	case "session-manager":
-		if len(os.Args) != 3 {
-			fail("usage: swarma-session-host session-manager describe|launch|resume|status|cancel", 2)
-		}
-		root := os.Getenv("XDG_STATE_HOME")
-		if root == "" {
-			root = filepath.Join(os.Getenv("HOME"), ".local", "state")
-		}
-		if !filepath.IsAbs(root) {
-			fail("session_host_unavailable", 1)
-		}
-		socket := filepath.Join(root, "swarma-session-host", "manager.sock")
-		os.Exit(sessionhost.SelectedManagerRPC(context.Background(), os.Getenv("CURATOR_RUN_PROTOCOL"), os.Args[2], socket, os.Stdin, os.Stdout))
+	case "start":
+		os.Exit(serve(os.Args[2:], true))
 	case "serve":
-		os.Exit(serve(os.Args[2:]))
+		os.Exit(serve(os.Args[2:], false))
+	case "status":
+		cliCall(os.Args[2:], "status")
+	case "observe":
+		cliCall(os.Args[2:], "observe")
+	case "enqueue":
+		cliCall(os.Args[2:], "enqueue")
+	case "stop":
+		cliCall(os.Args[2:], "stop")
 	case "request":
 		request(os.Args[2:])
-	case "profile":
-		os.Exit(profile(os.Args[2:]))
 	default:
 		fail("unknown_command", 2)
 	}
 }
 
-// Reporting is execution-free. It does not install a public runtime route or
-// satisfy the private composition's Source and Linux identity cutover gates.
-func profile(args []string) int {
-	flags := flag.NewFlagSet("profile", flag.ContinueOnError)
-	name := flags.String("name", "", "explicit runtime profile")
-	backend := flags.String("backend", "", "explicit launcher backend")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
-		return 2
+func serve(args []string, withRunner bool) int {
+	name := "serve"
+	if withRunner {
+		name = "start"
 	}
-	report, err := sessionhost.DescribeRuntimeProfile(*name, *backend)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 2
-	}
-	if json.NewEncoder(os.Stdout).Encode(report) != nil {
-		return 1
-	}
-	return 0
-}
-
-func serve(args []string) int {
-	flags := flag.NewFlagSet("serve", flag.ExitOnError)
+	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var socket, adapter, inputState, workspace, nativeRelease, codexPolicy string
+	var socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal string
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
-	flags.StringVar(&cfg.Execution, "execution", "", "fixture execution identifier")
+	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture or codex")
-	flags.StringVar(&cfg.NoticeMode, "notice-mode", sessionhost.SyntheticNotice, "synthetic or opt-in work-reference (Codex only)")
+	flags.StringVar(&cfg.NoticeMode, "notice-mode", "", "synthetic or opt-in work-reference (Codex only)")
 	flags.StringVar(&codexPolicy, "codex-policy", "", "separately admitted yolo policy; required for work-reference")
 	flags.StringVar(&inputState, "input-state", "", "explicit synthetic input state; idle permits delivery")
-	flags.StringVar(&cfg.Selection.Vendor, "vendor", "", "opaque fixture selection")
-	flags.StringVar(&cfg.Selection.Model, "model", "", "opaque fixture selection")
-	flags.StringVar(&cfg.Selection.Reasoning, "reasoning", "", "opaque fixture selection")
-	flags.DurationVar(&cfg.IOTimeout, "io-timeout", 0, "explicit bounded I/O timeout")
+	flags.StringVar(&cfg.Selection.Vendor, "vendor", "", "opaque selection")
+	flags.StringVar(&cfg.Selection.Model, "model", "", "opaque selection")
+	flags.StringVar(&cfg.Selection.Reasoning, "reasoning", "", "opaque selection")
+	flags.DurationVar(&cfg.IOTimeout, "io-timeout", 2*time.Second, "explicit bounded I/O timeout")
 	flags.StringVar(&nativeRelease, "native-release", "", "explicit qualified native release")
 	flags.StringVar(&workspace, "workspace", "", "absolute admitted workspace for protocol adapter")
-	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "explicit protocol output poll interval")
+	flags.DurationVar(&cfg.PollInterval, "poll-interval", 25*time.Millisecond, "explicit protocol output poll interval")
+	if withRunner {
+		flags.StringVar(&planPath, "plan", "", "path to runner launch plan JSON (defaults to stdin)")
+		flags.StringVar(&stopSignal, "stop-signal", "term", "owned-child stop signal: none or term")
+	}
 	flags.Parse(args)
 	if flags.NArg() != 0 {
 		fail("unexpected_arguments", 2)
 	}
-	if (cfg.NoticeMode != sessionhost.SyntheticNotice && cfg.NoticeMode != sessionhost.WorkReference) || (cfg.NoticeMode == sessionhost.WorkReference && adapter != "codex") {
+	if adapter == "codex" && cfg.NoticeMode == "" {
+		cfg.NoticeMode = sessionhost.SyntheticNotice
+	}
+	if (cfg.NoticeMode != "" && cfg.NoticeMode != sessionhost.SyntheticNotice && cfg.NoticeMode != sessionhost.WorkReference) || (cfg.NoticeMode == sessionhost.WorkReference && adapter != "codex") {
 		fail("unsupported_notice_mode", 2)
 	}
-	if (cfg.NoticeMode == sessionhost.WorkReference && codexPolicy != codexadapter.YoloPolicy) || (cfg.NoticeMode == sessionhost.SyntheticNotice && codexPolicy != "") {
+	if (cfg.NoticeMode == sessionhost.WorkReference && codexPolicy != codexadapter.YoloPolicy) || (cfg.NoticeMode != sessionhost.WorkReference && codexPolicy != "") {
 		fail("unsupported_codex_policy", 2)
 	}
 	switch adapter {
@@ -126,6 +112,37 @@ func serve(args []string) int {
 		return 1
 	}
 	defer listener.Close()
+
+	if withRunner {
+		var plan runner.Plan
+		in := os.Stdin
+		if planPath != "" {
+			f, err := os.Open(planPath)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
+				return 2
+			}
+			defer f.Close()
+			in = f
+		}
+		if localipc.Decode(in, &plan) != nil {
+			fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
+			return 2
+		}
+		srv, err := runner.Start(runner.Config{
+			Socket:     cfg.Socket,
+			Execution:  cfg.Execution,
+			Plan:       plan,
+			IOTimeout:  cfg.IOTimeout,
+			StopSignal: stopSignal,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fixture_runner_start_failed")
+			return 1
+		}
+		defer srv.Close()
+	}
+
 	host, err := sessionhost.Open(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -139,6 +156,48 @@ func serve(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func cliCall(args []string, op string) {
+	flags := flag.NewFlagSet(op, flag.ExitOnError)
+	var socket, id, ref string
+	var offset int
+	var timeout time.Duration
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "explicit request deadline")
+	if op == "enqueue" {
+		flags.StringVar(&id, "id", "", "notice identifier")
+		flags.StringVar(&ref, "ref", "", "notice reference")
+	}
+	if op == "observe" {
+		flags.IntVar(&offset, "offset", 0, "runner output byte offset")
+	}
+	flags.Parse(args)
+	if flags.NArg() != 0 || socket == "" || timeout <= 0 || timeout > time.Minute {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req := sessionhost.Request{Op: sessionhost.ControlOperation(op), Offset: offset}
+	if op == "enqueue" || op == "stop" {
+		statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		req.Execution = statusResp.State.Execution
+		req.Epoch = statusResp.State.Epoch
+		if op == "enqueue" {
+			req.Notice = sessionhost.Notice{ID: id, Reference: ref}
+		}
+	}
+	resp, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
 }
 
 func request(args []string) {
