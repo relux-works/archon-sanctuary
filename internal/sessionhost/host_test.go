@@ -291,7 +291,7 @@ func TestStopStaysStopped(t *testing.T) {
 
 type diagnosticAdapter struct{ fixtureadapters.JSON }
 
-func (diagnosticAdapter) Encode(n sessionhost.Notice, s sessionhost.Selection) ([]byte, error) {
+func (diagnosticAdapter) Encode(n sessionhost.AdapterNotice, s sessionhost.Selection) ([]byte, error) {
 	data, err := (fixtureadapters.JSON{}).Encode(n, s)
 	return bytes.Replace(data, []byte(`"kind":"notice"`), []byte(`"kind":"fixture-canary-not-a-credential"`), 1), err
 }

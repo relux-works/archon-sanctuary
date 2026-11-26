@@ -97,7 +97,7 @@ type admissionWindowAdapter struct {
 }
 
 func (a *admissionWindowAdapter) unblock() { a.releaseOnce.Do(func() { close(a.release) }) }
-func (a *admissionWindowAdapter) Encode(n sessionhost.Notice, s sessionhost.Selection) ([]byte, error) {
+func (a *admissionWindowAdapter) Encode(n sessionhost.AdapterNotice, s sessionhost.Selection) ([]byte, error) {
 	b, err := a.Adapter.Encode(n, s)
 	if n.ID == "two" && a.window == "after-prepare" && err == nil {
 		a.mu.Lock()
@@ -111,7 +111,7 @@ func (a *admissionWindowAdapter) Encode(n sessionhost.Notice, s sessionhost.Sele
 	}
 	return b, err
 }
-func (a *admissionWindowAdapter) Applied(b []byte, n sessionhost.Notice, s sessionhost.Selection) (bool, error) {
+func (a *admissionWindowAdapter) Applied(b []byte, n sessionhost.AdapterNotice, s sessionhost.Selection) (bool, error) {
 	applied, err := a.Adapter.Applied(b, n, s)
 	if a.window == "before-dispatch" && n.ID == "one" && applied && err == nil {
 		close(a.entered)
@@ -466,7 +466,7 @@ type revokingAdapter struct {
 	revoke func()
 }
 
-func (a *revokingAdapter) Encode(n sessionhost.Notice, s sessionhost.Selection) ([]byte, error) {
+func (a *revokingAdapter) Encode(n sessionhost.AdapterNotice, s sessionhost.Selection) ([]byte, error) {
 	a.count++
 	if a.count == 2 {
 		a.revoke()

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -26,23 +28,35 @@ func fail(code string, exit int) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: swarma-session-host start|serve|status|enqueue|observe|stop|request [flags]", 2)
+		fail("usage: curator-session-host start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
 	case "start":
 		os.Exit(serve(os.Args[2:], true))
 	case "serve":
 		os.Exit(serve(os.Args[2:], false))
+	case "list":
+		listCmd(os.Args[2:])
+	case "guide":
+		guideCmd(os.Args[2:])
 	case "status":
 		cliCall(os.Args[2:], "status")
 	case "observe":
 		cliCall(os.Args[2:], "observe")
-	case "enqueue":
+	case "enqueue", "send":
 		cliCall(os.Args[2:], "enqueue")
 	case "stop":
 		cliCall(os.Args[2:], "stop")
 	case "request":
 		request(os.Args[2:])
+	case "rules":
+		rulesCmd(os.Args[2:])
+	case "goal":
+		goalCmd(os.Args[2:])
+	case "switch-mode":
+		switchModeCmd(os.Args[2:])
+	case "attach":
+		attachCmd(os.Args[2:])
 	default:
 		fail("unknown_command", 2)
 	}
@@ -55,12 +69,17 @@ func serve(args []string, withRunner bool) int {
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal string
+	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr string
+	flags.StringVar(&homeDir, "home", "", "session-host home directory (defaults to ~/.curator/session-host)")
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
 	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
-	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture or codex")
+	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
+	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive (tmux)")
+	flags.StringVar(&cfg.AccessMode, "access", "", "locked, local or remote")
+	flags.StringVar(&listenAddr, "listen", "", "TLS 1.3 listen address when --access remote")
+	flags.StringVar(&cfg.UnstuckRulesPath, "unstuck-config", "", "hot-reloadable unstuck rules path")
 	flags.StringVar(&cfg.NoticeMode, "notice-mode", "", "synthetic or opt-in work-reference (Codex only)")
 	flags.StringVar(&codexPolicy, "codex-policy", "", "separately admitted yolo policy; required for work-reference")
 	flags.StringVar(&inputState, "input-state", "", "explicit synthetic input state; idle permits delivery")
@@ -79,6 +98,17 @@ func serve(args []string, withRunner bool) int {
 	if flags.NArg() != 0 {
 		fail("unexpected_arguments", 2)
 	}
+	if !withRunner && cfg.Execution == "" && socket == "" && cfg.StateDir == "" {
+		return superviseDaemon(homeDir, cfg.AccessMode, listenAddr, cfg.UnstuckRulesPath)
+	}
+	if cfg.Execution != "" && (socket == "" || cfg.Socket == "" || cfg.StateDir == "") {
+		paths := sessionhost.ResolveSessionPaths(homeDir, cfg.Execution, cfg.StateDir, cfg.Socket, socket)
+		_ = os.MkdirAll(paths.SessionDir, 0700)
+		socket = paths.HostSocket
+		cfg.Socket = paths.RunnerSocket
+		cfg.StateDir = paths.StateDir
+	}
+	cfg.Workspace = workspace
 	if adapter == "codex" && cfg.NoticeMode == "" {
 		cfg.NoticeMode = sessionhost.SyntheticNotice
 	}
@@ -122,6 +152,7 @@ func serve(args []string, withRunner bool) int {
 	}
 	defer listener.Close()
 
+	cfg.SelfToken = sessionhost.GenerateSelfToken()
 	if withRunner {
 		var plan runner.Plan
 		in := os.Stdin
@@ -138,6 +169,10 @@ func serve(args []string, withRunner bool) int {
 			fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
 			return 2
 		}
+		plan.Env = append(slices.Clone(plan.Env),
+			sessionhost.SelfTokenEnv+"="+cfg.SelfToken,
+			sessionhost.ExecutionEnv+"="+cfg.Execution,
+		)
 		srv, err := runner.Start(runner.Config{
 			Socket:     cfg.Socket,
 			Execution:  cfg.Execution,
@@ -160,74 +195,23 @@ func serve(args []string, withRunner bool) int {
 	defer host.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if cfg.AccessMode == sessionhost.AccessRemote && listenAddr != "" {
+		authPath := cfg.AuthorizedKeysPath
+		if authPath == "" {
+			hDir := homeDir
+			if hDir == "" {
+				hDir = sessionhost.DefaultHomeDir()
+			}
+			authPath = filepath.Join(hDir, "authorized_keys")
+		}
+		if tcpLn, err := net.Listen("tcp", listenAddr); err == nil {
+			defer tcpLn.Close()
+			go func() { _ = sessionhost.ServeTLS(ctx, tcpLn, host, authPath, cfg.IOTimeout) }()
+		}
+	}
 	if err := sessionhost.ServeListener(ctx, listener, host, cfg.IOTimeout); err != nil {
 		fmt.Fprintln(os.Stderr, "host_control_unavailable")
 		return 1
 	}
 	return 0
-}
-
-func cliCall(args []string, op string) {
-	flags := flag.NewFlagSet(op, flag.ExitOnError)
-	var socket, id, ref string
-	var offset int
-	var timeout time.Duration
-	flags.StringVar(&socket, "socket", "", "absolute host socket")
-	flags.DurationVar(&timeout, "timeout", 5*time.Second, "explicit request deadline")
-	if op == "enqueue" {
-		flags.StringVar(&id, "id", "", "notice identifier")
-		flags.StringVar(&ref, "ref", "", "notice reference")
-	}
-	if op == "observe" {
-		flags.IntVar(&offset, "offset", 0, "runner output byte offset")
-	}
-	flags.Parse(args)
-	if flags.NArg() != 0 || socket == "" || timeout <= 0 || timeout > time.Minute {
-		fail("invalid_request", 2)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req := sessionhost.Request{Op: sessionhost.ControlOperation(op), Offset: offset}
-	if op == "enqueue" || op == "stop" {
-		statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
-		if err != nil {
-			fail(err.Error(), 1)
-		}
-		req.Execution = statusResp.State.Execution
-		req.Epoch = statusResp.State.Epoch
-		if op == "enqueue" {
-			req.Notice = sessionhost.Notice{ID: id, Reference: ref}
-		}
-	}
-	resp, err := sessionhost.Call(ctx, socket, req)
-	if err != nil {
-		fail(err.Error(), 1)
-	}
-	json.NewEncoder(os.Stdout).Encode(resp)
-	if resp.Code != "ok" {
-		os.Exit(1)
-	}
-}
-
-func request(args []string) {
-	flags := flag.NewFlagSet("request", flag.ExitOnError)
-	var socket string
-	var timeout time.Duration
-	flags.StringVar(&socket, "socket", "", "absolute host socket")
-	flags.DurationVar(&timeout, "timeout", 0, "explicit request deadline")
-	flags.Parse(args)
-	var req sessionhost.Request
-	if flags.NArg() != 0 || timeout <= 0 || timeout > time.Minute || localipc.Decode(os.Stdin, &req) != nil {
-		fail("invalid_request", 2)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	response, err := sessionhost.Call(ctx, socket, req)
-	if err != nil {
-		fail(err.Error(), 1)
-	}
-	json.NewEncoder(os.Stdout).Encode(response)
-	if response.Code != "ok" {
-		os.Exit(1)
-	}
 }

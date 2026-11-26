@@ -9,12 +9,16 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 	"github.com/relux-works/curator-session-host/internal/admission"
+	"github.com/relux-works/curator-session-host/internal/goal"
 	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/curator-session-host/internal/unstuck"
 )
 
 const MaxRecords = 32
@@ -36,8 +40,25 @@ var scalar = regexp.MustCompile(`^[A-Za-z0-9._:/@+\-]{1,128}$`)
 // Selection is opaque data, not a model catalog or launch admission decision.
 type Selection = ap.NoticeSelection
 
-// Notice contains a reference, never mailbox content or an arbitrary prompt.
-type Notice = ap.Notice
+type AdapterNotice = ap.Notice
+
+// Notice carries a structured reference and/or arbitrary prompt text.
+type Notice struct {
+	ID        string `json:"id"`
+	Reference string `json:"reference"`
+	Prompt    string `json:"prompt,omitempty"`
+}
+
+func (n Notice) effectiveReference() string {
+	if n.Reference != "" {
+		return n.Reference
+	}
+	return n.Prompt
+}
+
+func (n Notice) toAdapter() ap.Notice {
+	return ap.Notice{ID: n.ID, Reference: n.effectiveReference()}
+}
 
 // InputState is a conservative observation, not proof of real harness readiness.
 // An adapter must supply idle explicitly; missing or unrecognized evidence closes input.
@@ -93,6 +114,14 @@ type State struct {
 	Notification    *notificationJournal `json:"notification,omitempty"`
 	DebugAttach     bool                 `json:"debug_attach,omitempty"`
 	Debug           *debugMetadata       `json:"debug,omitempty"`
+	Mode            string               `json:"mode,omitempty"`
+	AccessMode      string               `json:"access_mode,omitempty"`
+	Features        *Features            `json:"features,omitempty"`
+	TmuxSession     string               `json:"tmux_session,omitempty"`
+	NativeSession   string               `json:"native_session,omitempty"`
+	Goal            *goal.Status         `json:"goal,omitempty"`
+	UnstuckEvents   []UnstuckEvent       `json:"unstuck_events,omitempty"`
+	BackgroundWork  int                  `json:"background_work,omitempty"`
 }
 
 type Config struct {
@@ -103,14 +132,23 @@ type Config struct {
 	// Admission is an opt-in internal synthetic proof seam, not a hosted launcher.
 	Admission *admission.Config
 	// NoticeMode is immutable for an execution. Empty preserves synthetic notices.
-	NoticeMode   string
-	StateDir     string
-	Socket       string
-	Execution    string
-	Selection    Selection
-	Adapter      Adapter
-	IOTimeout    time.Duration
-	ProtocolName string
+	NoticeMode         string
+	StateDir           string
+	Socket             string
+	Execution          string
+	Workspace          string
+	Mode               string
+	AccessMode         string
+	Features           *Features
+	SelfToken          string
+	TmuxSession        string
+	UnstuckRulesPath   string
+	AuthorizedKeysPath string
+	Tmux               TmuxDriver
+	Selection          Selection
+	Adapter            Adapter
+	IOTimeout          time.Duration
+	ProtocolName       string
 	// ProtocolFactory restores local metadata without I/O. It may be called
 	// repeatedly to obtain the durable checkpoint's safe output replay offset.
 	ProtocolFactory func([]byte) (ap.Driver, uint64, error)
@@ -130,6 +168,10 @@ type Host struct {
 	wg                  sync.WaitGroup
 	closeOnce           sync.Once
 	driver              ap.Driver
+	runnerPID           int
+	selfToken           string
+	unstuckEngine       *unstuck.Engine
+	goalCtrl            *goal.Controller
 	outputOffset        uint64
 	runnerReadOffset    uint64
 	consumedOffset      uint64
@@ -149,7 +191,21 @@ type Host struct {
 	debugNotify   func(debugNotification)
 }
 
-func validNotice(n Notice) bool { return scalar.MatchString(n.ID) && scalar.MatchString(n.Reference) }
+func validNotice(n Notice) bool {
+	if !scalar.MatchString(n.ID) {
+		return false
+	}
+	if n.Reference == "" && n.Prompt == "" {
+		return false
+	}
+	if len(n.Reference)+len(n.Prompt) > 32768 || !utf8.ValidString(n.Reference) || !utf8.ValidString(n.Prompt) {
+		return false
+	}
+	if strings.IndexByte(n.Reference, 0) >= 0 || strings.IndexByte(n.Prompt, 0) >= 0 {
+		return false
+	}
+	return true
+}
 
 func validSelection(s Selection) bool {
 	return scalar.MatchString(s.Vendor) && scalar.MatchString(s.Model) && scalar.MatchString(s.Reasoning)
@@ -214,10 +270,41 @@ func Open(cfg Config) (*Host, error) {
 		return nil, errors.New("stored_plan_conflict")
 	}
 	if !exists {
-		state = State{Version: 1, Execution: cfg.Execution, Adapter: name, Selection: cfg.Selection, Fence: "held", InputState: InputUnknown}
+		state = State{Version: 1, Execution: cfg.Execution, Adapter: name, Selection: cfg.Selection, Fence: "held", InputState: InputUnknown, Mode: cfg.Mode, AccessMode: cfg.AccessMode, TmuxSession: cfg.TmuxSession}
+		if cfg.Features != nil {
+			f := *cfg.Features
+			if state.AccessMode == AccessLocked {
+				f.LiveModeSwitch = false
+				f.ExternalAttach = false
+				f.ExternalPrompt = false
+				f.ExternalGoals = false
+			}
+			state.Features = &f
+		}
 		if mode == WorkReference {
 			state.Version = 3
 			state.NoticeMode = WorkReference
+		}
+	} else {
+		if state.AccessMode == AccessLocked && cfg.AccessMode != "" && cfg.AccessMode != AccessLocked {
+			store.close()
+			return nil, errors.New("locked_access_immutable")
+		}
+		if cfg.Mode != "" && state.Mode == "" {
+			state.Mode = cfg.Mode
+		}
+		if cfg.AccessMode != "" && state.AccessMode == "" {
+			state.AccessMode = cfg.AccessMode
+		}
+		if cfg.Features != nil {
+			f := *cfg.Features
+			if state.AccessMode == AccessLocked {
+				f.LiveModeSwitch = false
+				f.ExternalAttach = false
+				f.ExternalPrompt = false
+				f.ExternalGoals = false
+			}
+			state.Features = &f
 		}
 	}
 	if err := admitDebug(&state, exists, cfg.DebugAttach); err != nil {
@@ -366,7 +453,16 @@ func Open(cfg Config) (*Host, error) {
 		return nil, err
 	}
 	workCtx, workCancel := context.WithCancel(context.Background())
-	h := &Host{cfg: cfg, store: store, client: client, state: state, ctx: workCtx, cancel: workCancel, kick: make(chan struct{}, 1), driver: driver, outputOffset: outputOffset, runnerReadOffset: uint64(claim.BaseOffset), consumedOffset: uint64(claim.BaseOffset), recovering: exists}
+	unstuckEng, _ := unstuck.NewEngine(cfg.UnstuckRulesPath)
+	goalController := goal.NewController()
+	if state.Goal != nil {
+		goalController.Restore(*state.Goal)
+	}
+	selfTok := cfg.SelfToken
+	if selfTok == "" {
+		selfTok = GenerateSelfToken()
+	}
+	h := &Host{cfg: cfg, store: store, client: client, state: state, ctx: workCtx, cancel: workCancel, kick: make(chan struct{}, 1), driver: driver, runnerPID: claim.PID, selfToken: selfTok, unstuckEngine: unstuckEng, goalCtrl: goalController, outputOffset: outputOffset, runnerReadOffset: uint64(claim.BaseOffset), consumedOffset: uint64(claim.BaseOffset), recovering: exists}
 	if state.DebugAttach {
 		if err := h.openDebug(exists); err != nil {
 			h.cancel()
@@ -453,11 +549,15 @@ func (h *Host) Snapshot() State {
 }
 
 func (h *Host) Enqueue(notice Notice) (Record, error) {
+	return h.enqueueNotice(notice, false)
+}
+
+func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
 	if !validNotice(notice) {
 		return Record{}, errors.New("invalid_notice")
 	}
 	if h.driver == nil {
-		data, err := h.cfg.Adapter.Encode(notice, h.cfg.Selection)
+		data, err := h.cfg.Adapter.Encode(notice.toAdapter(), h.cfg.Selection)
 		if err != nil || len(data) == 0 || len(data) > 4096 {
 			return Record{}, errors.New("adapter_input_refused")
 		}
@@ -466,6 +566,9 @@ func (h *Host) Enqueue(notice Notice) (Record, error) {
 	defer h.mu.Unlock()
 	if h.ctx.Err() != nil || h.err != nil {
 		return Record{}, errors.New("host_unavailable")
+	}
+	if !internal && (h.state.AccessMode == AccessLocked || (h.state.Features != nil && !h.state.Features.ExternalPrompt)) {
+		return Record{}, ErrAccessLocked
 	}
 	digest := digestNoticeMode(notice, h.state.Selection, h.state.NoticeMode)
 	for _, record := range h.state.Records {
@@ -625,7 +728,7 @@ func (h *Host) deliverNext() bool {
 	h.mu.Unlock()
 	// No host state lock crosses adapter/runner I/O. The persisted unknown
 	// record is the in-flight marker and prevents replay after a crash.
-	data, err := h.cfg.Adapter.Encode(record.Notice, h.cfg.Selection)
+	data, err := h.cfg.Adapter.Encode(record.Notice.toAdapter(), h.cfg.Selection)
 	ctx, cancel := context.WithTimeout(h.ctx, h.cfg.IOTimeout)
 	defer cancel()
 	applied := false
@@ -643,7 +746,7 @@ func (h *Host) deliverNext() bool {
 					break
 				}
 				output = append(output, read.Data...)
-				applied, err = h.cfg.Adapter.Applied(output, record.Notice, h.cfg.Selection)
+				applied, err = h.cfg.Adapter.Applied(output, record.Notice.toAdapter(), h.cfg.Selection)
 				if applied || err != nil {
 					break
 				}

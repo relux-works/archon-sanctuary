@@ -311,10 +311,10 @@ type orderAdapter struct{}
 
 func (orderAdapter) Name() string           { return "order-fixture" }
 func (orderAdapter) InputState() InputState { return InputIdle }
-func (orderAdapter) Encode(n Notice, s Selection) ([]byte, error) {
+func (orderAdapter) Encode(n AdapterNotice, s Selection) ([]byte, error) {
 	return []byte("notice:" + n.ID + "\n"), nil
 }
-func (orderAdapter) Applied(output []byte, n Notice, s Selection) (bool, error) {
+func (orderAdapter) Applied(output []byte, n AdapterNotice, s Selection) (bool, error) {
 	return bytes.Contains(output, []byte("applied:"+n.ID+"\n")), nil
 }
 

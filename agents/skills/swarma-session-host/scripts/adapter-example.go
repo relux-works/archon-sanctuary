@@ -33,14 +33,14 @@ func main() {
 	// Explicit construction is the compiled seam; no registry or activation occurs.
 	adapter.state = sessionhost.InputIdle
 	cfg.Adapter = adapter
-	notice := sessionhost.Notice{ID: "one", Reference: "fixture/one"}
+	notice := sessionhost.AdapterNotice{ID: "one", Reference: "fixture/one"}
 	selection := sessionhost.Selection{Vendor: "example-vendor", Model: "example-model", Reasoning: "example-effort"}
 	encoded, err := cfg.Adapter.Encode(notice, selection)
 	if err != nil {
 		panic(err)
 	}
 	acknowledgement := append([]byte("applied\t"), encoded...)
-	require := func(label string, output []byte, n sessionhost.Notice, s sessionhost.Selection, want, malformed bool) {
+	require := func(label string, output []byte, n sessionhost.AdapterNotice, s sessionhost.Selection, want, malformed bool) {
 		got, err := cfg.Adapter.Applied(output, n, s)
 		if got != want || (err != nil) != malformed {
 			panic(fmt.Sprintf("%s: applied=%v error=%v", label, got, err))

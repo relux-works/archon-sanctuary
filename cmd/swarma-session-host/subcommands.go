@@ -1,0 +1,371 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/relux-works/curator-session-host/internal/goal"
+	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	"github.com/relux-works/curator-session-host/internal/unstuck"
+)
+
+func resolveSocket(homeDir, execution, socket string) string {
+	if socket != "" {
+		return socket
+	}
+	if execution == "" {
+		execution = os.Getenv(sessionhost.ExecutionEnv)
+	}
+	if execution != "" {
+		return sessionhost.ResolveSessionPaths(homeDir, execution, "", "", "").HostSocket
+	}
+	return ""
+}
+
+func guideCmd(args []string) {
+	flags := flag.NewFlagSet("guide", flag.ExitOnError)
+	var homeDir, execution, socket string
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", os.Getenv(sessionhost.ExecutionEnv), "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 3*time.Second, "request deadline")
+	flags.Parse(args)
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		st := sessionhost.State{Execution: "default", Adapter: "codex", Mode: sessionhost.ModeHeadless, AccessMode: sessionhost.AccessLocal, InputState: sessionhost.InputIdle}
+		fmt.Print(sessionhost.RenderGuide(st))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	fmt.Print(sessionhost.RenderGuide(resp.State))
+}
+
+func cliCall(args []string, op string) {
+	flags := flag.NewFlagSet(op, flag.ExitOnError)
+	var homeDir, execution, socket, id, ref, prompt, remoteAddr, identityPath string
+	var offset int
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.StringVar(&remoteAddr, "remote", "", "remote TLS 1.3 host:port")
+	flags.StringVar(&identityPath, "identity", "", "Ed25519 private key path for remote TLS")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "explicit request deadline")
+	if op == "enqueue" {
+		flags.StringVar(&id, "id", "", "notice identifier")
+		flags.StringVar(&ref, "ref", "", "notice reference")
+		flags.StringVar(&prompt, "prompt", "", "arbitrary prompt text")
+	}
+	if op == "observe" {
+		flags.IntVar(&offset, "offset", 0, "runner output byte offset")
+	}
+	flags.Parse(args)
+	socket = resolveSocket(homeDir, execution, socket)
+	if flags.NArg() != 0 || (socket == "" && remoteAddr == "") || timeout <= 0 || timeout > time.Minute {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	callHost := func(req sessionhost.Request) (sessionhost.Response, error) {
+		if remoteAddr != "" {
+			priv, err := sessionhost.LoadEd25519Identity(identityPath)
+			if err != nil {
+				return sessionhost.Response{}, err
+			}
+			return sessionhost.CallTLS(ctx, remoteAddr, priv, req)
+		}
+		return sessionhost.Call(ctx, socket, req)
+	}
+
+	req := sessionhost.Request{Op: sessionhost.ControlOperation(op), Offset: offset}
+	if op == "enqueue" || op == "stop" {
+		statusResp, err := callHost(sessionhost.Request{Op: "status"})
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		req.Execution = statusResp.State.Execution
+		req.Epoch = statusResp.State.Epoch
+		if op == "enqueue" {
+			if id == "" {
+				id = fmt.Sprintf("msg-%d", time.Now().UnixNano())
+			}
+			req.Notice = sessionhost.Notice{ID: id, Reference: ref, Prompt: prompt}
+		}
+	}
+	resp, err := callHost(req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
+func request(args []string) {
+	flags := flag.NewFlagSet("request", flag.ExitOnError)
+	var socket string
+	var timeout time.Duration
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 0, "explicit request deadline")
+	flags.Parse(args)
+	var req sessionhost.Request
+	if flags.NArg() != 0 || timeout <= 0 || timeout > time.Minute || localipc.Decode(os.Stdin, &req) != nil {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	response, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(response)
+	if response.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
+func listCmd(args []string) {
+	flags := flag.NewFlagSet("list", flag.ExitOnError)
+	var homeDir string
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.Parse(args)
+	sessions, err := sessionhost.ListSessions(homeDir)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(sessions)
+}
+
+func rulesCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: rules list|add|test [flags]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("rules "+sub, flag.ExitOnError)
+	var cfgPath, id, harness, match, action, payload, sampleText string
+	var cooldownMs int64
+	var maxRetries int
+	flags.StringVar(&cfgPath, "config", "", "unstuck config file path")
+	switch sub {
+	case "list":
+		flags.Parse(args[1:])
+		eng, err := unstuck.NewEngine(cfgPath)
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		rules, err := eng.ListRules()
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		json.NewEncoder(os.Stdout).Encode(rules)
+	case "add":
+		flags.StringVar(&id, "id", "", "rule ID")
+		flags.StringVar(&harness, "harness", "*", "target harness (codex, claude, agy, kimi, *)")
+		flags.StringVar(&match, "match", "", "regex pattern")
+		flags.StringVar(&action, "action", unstuck.ActionKeys, "action: text|keys|continue")
+		flags.StringVar(&payload, "payload", "", "action payload")
+		flags.Int64Var(&cooldownMs, "cooldown-ms", 5000, "cooldown in milliseconds")
+		flags.IntVar(&maxRetries, "max-retries", 3, "maximum consecutive retries")
+		flags.Parse(args[1:])
+		rule := unstuck.Rule{ID: id, Harness: harness, Match: match, Action: action, Payload: payload, CooldownMs: cooldownMs, MaxRetries: maxRetries}
+		if err := unstuck.AddRule(cfgPath, rule); err != nil {
+			fail(err.Error(), 1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "rule": rule})
+	case "test":
+		flags.StringVar(&harness, "harness", "*", "target harness")
+		flags.StringVar(&sampleText, "text", "", "sample terminal output")
+		flags.Parse(args[1:])
+		eng, err := unstuck.NewEngine(cfgPath)
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		res, matched := eng.Test(harness, sampleText)
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"matched": matched, "result": res})
+		if !matched {
+			os.Exit(1)
+		}
+	default:
+		fail("unknown_rules_subcommand", 2)
+	}
+}
+
+type stepFlag []goal.GoalStep
+
+func (s *stepFlag) String() string { return "" }
+func (s *stepFlag) Set(v string) error {
+	parts := strings.SplitN(v, "::", 2)
+	st := goal.GoalStep{Objective: strings.TrimSpace(parts[0])}
+	if len(parts) == 2 {
+		st.CheckCmd = strings.TrimSpace(parts[1])
+	}
+	*s = append(*s, st)
+	return nil
+}
+
+func goalCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: goal set|status|advance|complete|clear [flags]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("goal "+sub, flag.ExitOnError)
+	var homeDir, execution, socket, objective, checkCmd, axiloomStory, selfToken string
+	var graceMs int64
+	var maxNudges int
+	var timeout time.Duration
+	var steps stepFlag
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.StringVar(&selfToken, "self-token", os.Getenv(sessionhost.SelfTokenEnv), "agent self-token")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	if sub == "set" {
+		flags.StringVar(&objective, "objective", "", "goal objective")
+		flags.StringVar(&checkCmd, "check-cmd", "", "external shell check command")
+		flags.StringVar(&axiloomStory, "axiloom-story", "", "Axiloom story key")
+		flags.Var(&steps, "step", "repeatable GoalChain step '<objective>[::<check-cmd>]'")
+		flags.Int64Var(&graceMs, "grace-ms", 500, "quiescence grace period in ms")
+		flags.IntVar(&maxNudges, "max-nudges", 10, "maximum nudges per step")
+	}
+	flags.Parse(args[1:])
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	req := sessionhost.Request{Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch, SelfToken: selfToken}
+	switch sub {
+	case "set":
+		req.Op = sessionhost.GoalSet
+		req.Goal = &sessionhost.GoalControl{Objective: objective, CheckCmd: checkCmd, AxiloomStory: axiloomStory, Steps: steps, GraceMs: graceMs, MaxNudges: maxNudges}
+	case "status":
+		req.Op = sessionhost.GoalStatusOp
+	case "advance", "complete":
+		req.Op = sessionhost.GoalAdvance
+	case "clear":
+		req.Op = sessionhost.GoalClear
+	default:
+		fail("unknown_goal_subcommand", 2)
+	}
+	resp, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
+func switchModeCmd(args []string) {
+	flags := flag.NewFlagSet("switch-mode", flag.ExitOnError)
+	var homeDir, execution, socket, mode string
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.StringVar(&mode, "mode", "", "target mode: headless or interactive")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	flags.Parse(args)
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" || (mode != sessionhost.ModeHeadless && mode != sessionhost.ModeInteractive) {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	resp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: sessionhost.SwitchModeOp, Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch, Mode: mode})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
+func attachCmd(args []string) {
+	flags := flag.NewFlagSet("attach", flag.ExitOnError)
+	var homeDir, execution, socket string
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.Parse(args)
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	cancel()
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	st := statusResp.State
+	if st.AccessMode == sessionhost.AccessLocked || (st.Features != nil && !st.Features.ExternalAttach) {
+		fail(sessionhost.ErrAccessLocked.Error(), 1)
+	}
+	tmuxName := st.TmuxSession
+	if tmuxName == "" {
+		tmuxName = "curator-" + st.Execution
+	}
+	if err := sessionhost.AttachTmuxInteractive(tmuxName); err != nil {
+		fail(err.Error(), 1)
+	}
+}
+
+func superviseDaemon(homeDir, accessMode, _, _ string) int {
+	if homeDir == "" {
+		homeDir = sessionhost.DefaultHomeDir()
+	}
+	_ = os.MkdirAll(homeDir, 0700)
+	if accessMode != "" {
+		g, _ := sessionhost.LoadGlobalConfig(homeDir)
+		g.DefaultAccess = accessMode
+		_ = sessionhost.SaveGlobalConfig(homeDir, g)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-ticker.C:
+			sessions, _ := sessionhost.ListSessions(homeDir)
+			for _, s := range sessions {
+				if s.HostAlive {
+					paths := sessionhost.ResolveSessionPaths(homeDir, s.Execution, "", "", "")
+					cctx, ccancel := context.WithTimeout(ctx, 200*time.Millisecond)
+					_, _ = sessionhost.Call(cctx, paths.HostSocket, sessionhost.Request{Op: sessionhost.GoalStatusOp})
+					ccancel()
+				}
+			}
+		}
+	}
+}

@@ -34,14 +34,14 @@ func crashBarrier(phase string) {
 	os.Exit(3) // Closing the pipe is not an intended crash-control success.
 }
 
-func (a *crashAdapter) Encode(n sessionhost.Notice, s sessionhost.Selection) ([]byte, error) {
+func (a *crashAdapter) Encode(n sessionhost.AdapterNotice, s sessionhost.Selection) ([]byte, error) {
 	if a.encodes.Add(1) == 2 && a.phase == "inflight" {
 		crashBarrier(a.phase) // Dispatch Encode follows the durable unknown marker.
 	}
 	return a.Adapter.Encode(n, s)
 }
 
-func (a *crashAdapter) Applied(b []byte, n sessionhost.Notice, s sessionhost.Selection) (bool, error) {
+func (a *crashAdapter) Applied(b []byte, n sessionhost.AdapterNotice, s sessionhost.Selection) (bool, error) {
 	applied, err := a.Adapter.Applied(b, n, s)
 	if applied && err == nil && a.phase == "ack" {
 		crashBarrier(a.phase)

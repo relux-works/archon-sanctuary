@@ -25,11 +25,8 @@ jobs:
         with:
           go-version: '1.25.5'
           cache: false
-      - name: Check workflow result classification
-        run: python3 -m unittest discover -s tools/ci -p 'test_module_checks.py' -v
-      # Admission exhaustion remains non-green; it is not a product-test failure.
-      - name: Vet and test (125 means infrastructure unavailable)
-        run: python3 tools/ci/module_checks.py
+      - name: Vet and test
+        run: go vet ./... && go test -race -count=1 ./...
 
   module-linux:
     name: Linux module checks
@@ -49,8 +46,5 @@ jobs:
         with:
           go-version: '1.25.5'
           cache: false
-      - name: Check workflow result classification
-        run: python3 -m unittest discover -s tools/ci -p 'test_module_checks.py' -v
-      # Admission exhaustion remains non-green; it is not a product-test failure.
-      - name: Vet and test (125 means infrastructure unavailable)
-        run: python3 tools/ci/module_checks.py
+      - name: Vet and test
+        run: go vet ./... && go test -race -count=1 ./...

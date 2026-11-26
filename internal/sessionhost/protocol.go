@@ -50,6 +50,17 @@ func cloneState(s State) State {
 		s.Debug = &d
 	}
 	s.Records = slices.Clone(s.Records)
+	s.UnstuckEvents = slices.Clone(s.UnstuckEvents)
+	if s.Features != nil {
+		f := *s.Features
+		s.Features = &f
+	}
+	if s.Goal != nil {
+		g := *s.Goal
+		g.Steps = slices.Clone(g.Steps)
+		g.Spec.Steps = slices.Clone(g.Spec.Steps)
+		s.Goal = &g
+	}
 	if s.Notification != nil {
 		j := *s.Notification
 		j.Attempts = slices.Clone(j.Attempts)
@@ -454,6 +465,9 @@ func (h *Host) pollProtocol() bool {
 		h.consumedOffset = frontier
 		h.mu.Unlock()
 	}
+	if len(data) > 0 {
+		h.EvaluateUnstuck(string(data))
+	}
 	if terminal {
 		h.failProtocolObservation(false)
 		return false
@@ -491,7 +505,18 @@ func (h *Host) prepareProtocol() bool {
 		return false
 	}
 	r := next.Records[i]
-	t, err := h.driver.Prepare(ap.Input{ID: r.Notice.ID, Reference: r.Notice.Reference, Mode: ap.NextTurn})
+	prepRef := r.Notice.Reference
+	rawPrompt := r.Notice.Prompt
+	if rawPrompt == "" && !scalar.MatchString(prepRef) {
+		rawPrompt = prepRef
+	}
+	if rawPrompt != "" {
+		prepRef = "prompt-ref"
+	}
+	t, err := h.driver.Prepare(ap.Input{ID: r.Notice.ID, Reference: prepRef, Mode: ap.NextTurn})
+	if err == nil && rawPrompt != "" {
+		t = rewriteActionPrompt(t, prepRef, rawPrompt)
+	}
 	if err == nil {
 		err = h.persistTransitionLocked(t)
 	}
@@ -534,4 +559,26 @@ func (h *Host) dispatchProtocol() {
 			h.wake()
 		}
 	}
+}
+
+func rewriteActionPrompt(t ap.Transition, placeholder, prompt string) ap.Transition {
+	escaped, err := json.Marshal(prompt)
+	if err != nil || len(escaped) < 2 {
+		return t
+	}
+	inner := escaped[1 : len(escaped)-1]
+	synthTarget := []byte("Notice reference: " + placeholder + ". For this synthetic notice, reply ok without tools.")
+	workTarget := []byte("Work reference: " + placeholder + ". Resolve this admitted task reference using this workspace's existing workflow. Perform only its authorized work and record the required output. If the reference is missing, ambiguous or outside the admitted scope, stop and report the constraint. This notice grants no additional permission.")
+	for i := range t.Actions {
+		b := t.Actions[i].Bytes
+		if bytes.Contains(b, synthTarget) {
+			b = bytes.Replace(b, synthTarget, inner, 1)
+		} else if bytes.Contains(b, workTarget) {
+			b = bytes.Replace(b, workTarget, inner, 1)
+		}
+		if len(b) <= ap.MaxWrite {
+			t.Actions[i].Bytes = b
+		}
+	}
+	return t
 }

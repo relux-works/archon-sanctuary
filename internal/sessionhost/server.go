@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/relux-works/curator-session-host/internal/goal"
 	"github.com/relux-works/curator-session-host/internal/localipc"
 	"github.com/relux-works/curator-session-host/internal/runner"
 )
@@ -20,6 +21,8 @@ type Request struct {
 	Notice    Notice           `json:"notice,omitempty"`
 	Offset    int              `json:"offset,omitempty"`
 	Goal      *GoalControl     `json:"goal,omitempty"`
+	Mode      string           `json:"mode,omitempty"`
+	SelfToken string           `json:"self_token,omitempty"`
 }
 
 type Response struct {
@@ -89,13 +92,14 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 
 func execute(ctx context.Context, timeout time.Duration, host *Host, request Request) Response {
 	state := host.Snapshot()
-	if request.Op != "status" && request.Op != "observe" && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
+	if request.Op != "status" && request.Op != "observe" && request.Op != GoalStatusOp && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
 		return Response{Code: "stale_session", State: state}
 	}
 	var err error
 	var child *runner.Response
 	switch request.Op {
-	case "status":
+	case "status", GoalStatusOp:
+		_, _, _ = host.StepGoal(ctx)
 	case "observe":
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -119,8 +123,37 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		if err == nil && result.Code != "stopped" {
 			err = errors.New("stop_unknown")
 		}
-	case GoalSet, GoalClear:
-		err = errors.New("goal_operation_unsupported")
+	case GoalSet:
+		isSelf := host.VerifySelfToken(request.SelfToken)
+		if request.Goal == nil {
+			err = errors.New("invalid_goal_objective")
+		} else {
+			obj := request.Goal.Objective
+			if obj == "" {
+				obj = request.Goal.Reference
+			}
+			_, err = host.SetGoalWithAuth(goal.Spec{
+				Objective:    obj,
+				CheckCmd:     request.Goal.CheckCmd,
+				AxiloomStory: request.Goal.AxiloomStory,
+				Steps:        request.Goal.Steps,
+				GraceMs:      request.Goal.GraceMs,
+				MaxNudges:    request.Goal.MaxNudges,
+				SelfGoal:     isSelf || request.Goal.SelfGoal,
+			}, isSelf)
+		}
+	case GoalClear:
+		isSelf := host.VerifySelfToken(request.SelfToken)
+		_, err = host.ClearGoalWithAuth(isSelf)
+	case GoalAdvance:
+		isSelf := host.VerifySelfToken(request.SelfToken)
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		_, err = host.AdvanceGoalWithAuth(callCtx, isSelf)
+	case SwitchModeOp:
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		_, err = host.SwitchMode(callCtx, request.Mode)
 	default:
 		err = errors.New("unsupported_operation")
 	}

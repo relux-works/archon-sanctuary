@@ -1,16 +1,18 @@
 // Package manager provides the public Go session-management seam over the
-// swarma-session-host core (runner + Host controller).
+// curator-session-host core (runner + Host controller).
 package manager
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	claudedriver "github.com/relux-works/curator-runtimes/pkg/agentic/systems/claude/sessiondriver"
 	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
 	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
 	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/curator-session-host/internal/goal"
 	"github.com/relux-works/curator-session-host/internal/runner"
 	host "github.com/relux-works/curator-session-host/internal/sessionhost"
 )
@@ -19,19 +21,33 @@ type Selection = host.Selection
 type Notice = host.Notice
 type Record = host.Record
 type State = host.State
+type Features = host.Features
+type UnstuckEvent = host.UnstuckEvent
+type SessionSummary = host.SessionSummary
+type GoalSpec = goal.Spec
+type GoalStep = goal.GoalStep
+type GoalStatus = goal.Status
 type Plan = runner.Plan
 type RunnerResponse = runner.Response
 
 type Options struct {
+	HomeDir          string
 	StateDir         string
 	RunnerSocket     string
 	Execution        string
-	Adapter          string // "json-fixture", "line-fixture", or "codex" (default: "codex")
+	Adapter          string // "json-fixture", "line-fixture", "codex", or "claude" (default: "codex")
 	InputState       string // for fixture adapters ("idle" permits delivery)
 	NoticeMode       string // "synthetic" (default) or "work-reference"
 	PermissionPolicy string
 	Workspace        string
 	NativeRelease    string
+	Mode             string // "headless" (default) or "interactive"
+	AccessMode       string // "locked", "local" (default), or "remote"
+	Features         *Features
+	SelfToken        string
+	TmuxSession      string
+	UnstuckRulesPath string
+	Tmux             host.TmuxDriver
 	Selection        Selection
 	IOTimeout        time.Duration
 	PollInterval     time.Duration
@@ -50,8 +66,13 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, errors.New("context_invalid")
 	}
-	if options.StateDir == "" || options.RunnerSocket == "" || options.Execution == "" || options.IOTimeout <= 0 {
+	if options.Execution == "" || options.IOTimeout <= 0 {
 		return nil, errors.New("invalid_manager_options")
+	}
+	if options.StateDir == "" || options.RunnerSocket == "" {
+		paths := host.ResolveSessionPaths(options.HomeDir, options.Execution, options.StateDir, options.RunnerSocket, "")
+		options.StateDir = paths.StateDir
+		options.RunnerSocket = paths.RunnerSocket
 	}
 	adapterName := options.Adapter
 	if adapterName == "" {
@@ -61,14 +82,26 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 	if adapterName == "codex" && noticeMode == "" {
 		noticeMode = host.SyntheticNotice
 	}
+	selfTok := options.SelfToken
+	if selfTok == "" {
+		selfTok = host.GenerateSelfToken()
+	}
 	cfg := host.Config{
-		StateDir:     options.StateDir,
-		Socket:       options.RunnerSocket,
-		Execution:    options.Execution,
-		Selection:    options.Selection,
-		IOTimeout:    options.IOTimeout,
-		PollInterval: options.PollInterval,
-		NoticeMode:   noticeMode,
+		StateDir:         options.StateDir,
+		Socket:           options.RunnerSocket,
+		Execution:        options.Execution,
+		Workspace:        options.Workspace,
+		Mode:             options.Mode,
+		AccessMode:       options.AccessMode,
+		Features:         options.Features,
+		SelfToken:        selfTok,
+		TmuxSession:      options.TmuxSession,
+		UnstuckRulesPath: options.UnstuckRulesPath,
+		Tmux:             options.Tmux,
+		Selection:        options.Selection,
+		IOTimeout:        options.IOTimeout,
+		PollInterval:     options.PollInterval,
+		NoticeMode:       noticeMode,
 	}
 	switch adapterName {
 	case "json-fixture":
@@ -125,11 +158,16 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 		if stopSig == "" {
 			stopSig = "none"
 		}
+		plan := *options.Plan
+		plan.Env = append(slices.Clone(plan.Env),
+			host.SelfTokenEnv+"="+selfTok,
+			host.ExecutionEnv+"="+options.Execution,
+		)
 		var err error
 		srv, err = runner.Start(runner.Config{
 			Socket:     options.RunnerSocket,
 			Execution:  options.Execution,
-			Plan:       *options.Plan,
+			Plan:       plan,
 			IOTimeout:  options.IOTimeout,
 			StopSignal: stopSig,
 		})
@@ -160,6 +198,55 @@ func (m *Manager) Enqueue(ctx context.Context, notice Notice) (Record, error) {
 		return Record{}, errors.New("manager_unavailable")
 	}
 	return m.host.Enqueue(notice)
+}
+
+func (m *Manager) SwitchMode(ctx context.Context, targetMode string) (State, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return State{}, errors.New("manager_unavailable")
+	}
+	return m.host.SwitchMode(ctx, targetMode)
+}
+
+func (m *Manager) SetGoal(ctx context.Context, spec GoalSpec) (GoalStatus, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return GoalStatus{}, errors.New("manager_unavailable")
+	}
+	return m.host.SetGoal(spec)
+}
+
+func (m *Manager) SetGoalWithAuth(ctx context.Context, spec GoalSpec, selfToken string) (GoalStatus, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return GoalStatus{}, errors.New("manager_unavailable")
+	}
+	return m.host.SetGoalWithAuth(spec, m.host.VerifySelfToken(selfToken))
+}
+
+func (m *Manager) ClearGoal(ctx context.Context) (GoalStatus, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return GoalStatus{}, errors.New("manager_unavailable")
+	}
+	return m.host.ClearGoal()
+}
+
+func (m *Manager) AdvanceGoal(ctx context.Context, selfToken string) (GoalStatus, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return GoalStatus{}, errors.New("manager_unavailable")
+	}
+	return m.host.AdvanceGoalWithAuth(ctx, m.host.VerifySelfToken(selfToken))
+}
+
+func (m *Manager) StepGoal(ctx context.Context) (bool, GoalStatus, error) {
+	if m == nil || m.host == nil || ctx == nil || ctx.Err() != nil {
+		return false, GoalStatus{}, errors.New("manager_unavailable")
+	}
+	return m.host.StepGoal(ctx)
+}
+
+func (m *Manager) SelfToken() string {
+	if m == nil || m.host == nil {
+		return ""
+	}
+	return m.host.SelfToken()
 }
 
 func (m *Manager) Observe(ctx context.Context, offset int) (RunnerResponse, error) {
