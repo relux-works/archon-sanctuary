@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 	"github.com/relux-works/archon-sanctuary/internal/unstuck"
 )
 
@@ -188,11 +189,23 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 		}
 	}
 	pid := h.runnerPID
+	execID := h.state.Execution
+	rSock := h.cfg.Socket
 	workDir := h.cfg.Workspace
 	seq := h.state.Sequence
 	goalEnabled := h.state.Features == nil || h.state.Features.GoalChain
 	hasHooks := h.wakeHooksEnabledLocked() && len(h.state.WakeHooks) > 0
 	h.mu.Unlock()
+
+	if pid == 0 && rSock != "" {
+		if rc, derr := runner.Dial(ctx, rSock); derr == nil {
+			if rstat, rerr := rc.Call(ctx, runner.Request{Op: "status", Execution: execID}); rerr == nil && rstat.PID > 0 {
+				pid = rstat.PID
+				h.SetRunnerPID(pid)
+			}
+			_ = rc.Close()
+		}
+	}
 
 	cur := h.goalCtrl.Snapshot()
 	if cur.State != goal.StatusActive || !goalEnabled {
