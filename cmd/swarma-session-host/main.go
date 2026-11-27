@@ -55,6 +55,8 @@ func main() {
 		goalCmd(os.Args[2:])
 	case "hooks":
 		hooksCmd(os.Args[2:])
+	case "reminders":
+		remindersCmd(os.Args[2:])
 	case "switch-mode":
 		switchModeCmd(os.Args[2:])
 	case "attach":
@@ -72,6 +74,7 @@ func serve(args []string, withRunner bool) int {
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
 	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr string
+	var runnerPID int
 	flags.StringVar(&homeDir, "home", "", "session-host home directory (defaults to ~/.curator/session-host)")
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
@@ -79,6 +82,8 @@ func serve(args []string, withRunner bool) int {
 	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
 	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive (tmux)")
+	flags.StringVar(&cfg.TmuxSession, "tmux-session", "", "managed tmux session name for interactive mode")
+	flags.IntVar(&runnerPID, "runner-pid", 0, "existing process PID to supervise in interactive mode")
 	flags.StringVar(&cfg.AccessMode, "access", "", "locked, local or remote")
 	flags.StringVar(&listenAddr, "listen", "", "TLS 1.3 listen address when --access remote")
 	flags.StringVar(&cfg.UnstuckRulesPath, "unstuck-config", "", "hot-reloadable unstuck rules path")
@@ -195,6 +200,9 @@ func serve(args []string, withRunner bool) int {
 		return 1
 	}
 	defer host.Close()
+	if runnerPID > 0 {
+		host.SetRunnerPID(runnerPID)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if cfg.AccessMode == sessionhost.AccessRemote && listenAddr != "" {

@@ -444,3 +444,75 @@ func superviseDaemon(homeDir, accessMode, _, _ string) int {
 		}
 	}
 }
+
+func remindersCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: archon-sanctuary reminders add|list|remove|clear [flags]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("reminders "+sub, flag.ExitOnError)
+	var homeDir, execution, socket, id, prompt, triggerEvent string
+	var everyDur, afterDur, timeout time.Duration
+	var once bool
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	if sub == "add" {
+		flags.StringVar(&id, "id", "", "reminder ID")
+		flags.StringVar(&prompt, "prompt", "", "reminder prompt or command to inject")
+		flags.DurationVar(&everyDur, "every", 0, "periodic interval (e.g. 12h, 30m)")
+		flags.DurationVar(&afterDur, "after", 0, "one-shot delay (e.g. 15m, 1h)")
+		flags.StringVar(&triggerEvent, "on", "", "optional trigger event (quiescent, goal_step, goal_completed, goal_stalled)")
+		flags.BoolVar(&once, "once", false, "fire once then remove automatically")
+	} else if sub == "remove" {
+		flags.StringVar(&id, "id", "", "reminder ID to remove")
+	}
+	flags.Parse(args[1:])
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	req := sessionhost.Request{Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch}
+	switch sub {
+	case "add":
+		req.Op = sessionhost.ReminderAddOp
+		req.Reminder = &sessionhost.Reminder{
+			ID:           id,
+			Prompt:       prompt,
+			EverySeconds: int64(everyDur.Seconds()),
+			AfterSeconds: int64(afterDur.Seconds()),
+			TriggerEvent: triggerEvent,
+			Once:         once,
+			Enabled:      true,
+		}
+	case "list":
+		out := map[string]any{
+			"reminders":           statusResp.State.Reminders,
+			"pending_interactive": statusResp.State.PendingInteractive,
+		}
+		json.NewEncoder(os.Stdout).Encode(out)
+		return
+	case "remove":
+		req.Op = sessionhost.ReminderRemoveOp
+		req.RemID = id
+	case "clear":
+		req.Op = sessionhost.ReminderClearOp
+	default:
+		fail("unknown_reminders_subcommand", 2)
+	}
+	resp, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}

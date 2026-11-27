@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/relux-works/archon-sanctuary/internal/goal"
@@ -22,6 +23,11 @@ func (h *Host) SetRunnerPID(pid int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.runnerPID = pid
+	if h.ctx.Err() == nil && h.err == nil && h.state.RunnerPID != pid {
+		next := cloneState(h.state)
+		next.RunnerPID = pid
+		_ = h.persistLocked(next)
+	}
 }
 
 func (h *Host) SelfToken() string {
@@ -251,6 +257,14 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	}
 
 	if shouldNudge && prompt != "" {
+		h.mu.Lock()
+		mode := h.state.Mode
+		tmuxSess := h.state.TmuxSession
+		h.mu.Unlock()
+		if mode == ModeInteractive && tmuxSess != "" {
+			_, err := h.EnqueueInteractive(ctx, "goal", prompt)
+			return err == nil, st, err
+		}
 		nudgeID := fmt.Sprintf("%s-s%d-nudge-%d", st.Spec.ID, st.CurrentIndex+1, st.NudgesSent)
 		if _, err := h.enqueueNotice(Notice{ID: nudgeID, Prompt: prompt}, true); err != nil {
 			return false, st, err
@@ -297,7 +311,7 @@ func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
 
 	if mode == ModeInteractive && tmuxSess != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), h.cfg.IOTimeout)
-		_ = h.tmuxDriver().SendKeys(ctx, tmuxSess, res.Payload)
+		_, _ = h.EnqueueInteractive(ctx, "unstuck:"+res.RuleID, strings.TrimSuffix(res.Payload, "\n"))
 		cancel()
 	} else if res.Action == unstuck.ActionContinue || res.Action == unstuck.ActionText || res.Action == unstuck.ActionKeys {
 		noticeID := fmt.Sprintf("unstuck-%s-%d-%d", res.RuleID, res.Attempt, time.Now().UnixNano())

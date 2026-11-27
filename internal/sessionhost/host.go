@@ -121,8 +121,11 @@ type State struct {
 	NativeSession   string               `json:"native_session,omitempty"`
 	Goal            *goal.Status         `json:"goal,omitempty"`
 	UnstuckEvents   []UnstuckEvent       `json:"unstuck_events,omitempty"`
-	WakeHooks       []WakeHook           `json:"wake_hooks,omitempty"`
-	BackgroundWork  int                  `json:"background_work,omitempty"`
+	WakeHooks          []WakeHook             `json:"wake_hooks,omitempty"`
+	Reminders          []Reminder             `json:"reminders,omitempty"`
+	PendingInteractive []InteractiveQueueItem `json:"pending_interactive,omitempty"`
+	BackgroundWork     int                    `json:"background_work,omitempty"`
+	RunnerPID          int                    `json:"runner_pid,omitempty"`
 }
 
 type Config struct {

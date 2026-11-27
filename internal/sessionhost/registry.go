@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/relux-works/archon-sanctuary/internal/goal"
@@ -127,6 +128,23 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 			rc.Close()
 		}
 		rcancel()
+
+		if st.Mode == ModeInteractive && st.RunnerPID > 0 {
+			runnerPID = st.RunnerPID
+			runnerAlive = false
+			if proc, err := os.FindProcess(runnerPID); err == nil && proc != nil {
+				if proc.Signal(syscall.Signal(0)) == nil {
+					runnerAlive = true
+				}
+			}
+		} else if runnerPID == 0 && st.RunnerPID > 0 {
+			runnerPID = st.RunnerPID
+			if proc, err := os.FindProcess(runnerPID); err == nil && proc != nil {
+				if proc.Signal(syscall.Signal(0)) == nil {
+					runnerAlive = true
+				}
+			}
+		}
 
 		mode := st.Mode
 		if mode == "" {

@@ -55,6 +55,8 @@ func cloneState(s State) State {
 	for i := range s.WakeHooks {
 		s.WakeHooks[i].Events = slices.Clone(s.WakeHooks[i].Events)
 	}
+	s.Reminders = slices.Clone(s.Reminders)
+	s.PendingInteractive = slices.Clone(s.PendingInteractive)
 	if s.Features != nil {
 		f := *s.Features
 		s.Features = &f

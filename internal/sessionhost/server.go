@@ -23,6 +23,8 @@ type Request struct {
 	Goal      *GoalControl     `json:"goal,omitempty"`
 	Hook      *WakeHook        `json:"hook,omitempty"`
 	HookID    string           `json:"hook_id,omitempty"`
+	Reminder  *Reminder        `json:"reminder,omitempty"`
+	RemID     string           `json:"reminder_id,omitempty"`
 	Mode      string           `json:"mode,omitempty"`
 	SelfToken string           `json:"self_token,omitempty"`
 }
@@ -56,7 +58,48 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		lastUnstuckWindow := ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				st := host.Snapshot()
+				if (st.Goal != nil && st.Goal.State == goal.StatusActive) || len(st.WakeHooks) > 0 {
+					_, _, _ = host.StepGoal(ctx)
+				}
+				if len(st.Reminders) > 0 {
+					host.StepReminders(ctx, time.Now(), "")
+				}
+				if st.Mode == ModeInteractive && st.TmuxSession != "" && !st.StopRequested && !st.SecurityStopped {
+					_, _ = host.FlushInteractiveQueue(ctx)
+					cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+					if pane, err := host.tmuxDriver().CapturePane(cctx, st.TmuxSession); err == nil && pane != "" {
+						if ready, _ := IsTmuxInputReady(pane); ready {
+							win := ExtractActiveStatusWindow(pane)
+							if win != "" && win != lastUnstuckWindow {
+								lastUnstuckWindow = win
+								host.EvaluateUnstuck(win)
+							}
+						}
+					}
+					cancel()
+				}
+			}
+		}
+	}()
 	slots := make(chan struct{}, 8)
 	for {
 		conn, err := listener.AcceptUnix()
@@ -94,7 +137,7 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 
 func execute(ctx context.Context, timeout time.Duration, host *Host, request Request) Response {
 	state := host.Snapshot()
-	if request.Op != "status" && request.Op != "observe" && request.Op != GoalStatusOp && request.Op != HookListOp && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
+	if request.Op != "status" && request.Op != "observe" && request.Op != GoalStatusOp && request.Op != HookListOp && request.Op != ReminderListOp && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
 		return Response{Code: "stale_session", State: state}
 	}
 	var err error
@@ -102,6 +145,8 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 	switch request.Op {
 	case "status", GoalStatusOp:
 		_, _, _ = host.StepGoal(ctx)
+		host.StepReminders(ctx, time.Now(), "")
+		_, _ = host.FlushInteractiveQueue(ctx)
 	case "observe":
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -112,7 +157,11 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 			child = &result
 		}
 	case "enqueue":
-		_, err = host.Enqueue(request.Notice)
+		if state.Mode == ModeInteractive && state.TmuxSession != "" {
+			_, err = host.EnqueueInteractive(ctx, "enqueue:"+request.Notice.ID, request.Notice.Prompt)
+		} else {
+			_, err = host.Enqueue(request.Notice)
+		}
 	case "hold":
 		err = host.Fence(false)
 	case "release":
@@ -168,6 +217,18 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		err = host.RemoveWakeHook(request.HookID)
 	case HookClearOp:
 		err = host.ClearWakeHooks()
+	case ReminderAddOp:
+		if request.Reminder == nil {
+			err = errors.New("invalid_reminder")
+		} else {
+			_, err = host.AddReminder(*request.Reminder, time.Now())
+		}
+	case ReminderListOp:
+		// state snapshot already includes Reminders and PendingInteractive
+	case ReminderRemoveOp:
+		_, err = host.RemoveReminder(request.RemID)
+	case ReminderClearOp:
+		err = host.ClearReminders()
 	default:
 		err = errors.New("unsupported_operation")
 	}

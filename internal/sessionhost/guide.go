@@ -40,7 +40,14 @@ func RenderGuide(st State) string {
 	fmt.Fprintf(&b, "- **Access Mode**: `%s`\n", access)
 	fmt.Fprintf(&b, "- **Auto-Unstuck**: `%v` (events triggered: %d)\n", feat.AutoUnstuck, len(st.UnstuckEvents))
 	fmt.Fprintf(&b, "- **WakeHooks**: `%v` (registered: %d)\n", feat.WakeHooks, len(st.WakeHooks))
+	fmt.Fprintf(&b, "- **Reminders**: `%d` active | **Pending Interactive Queue**: `%d`\n", len(st.Reminders), len(st.PendingInteractive))
 	fmt.Fprintf(&b, "- **Input State**: `%s` | **Background Children**: `%d`\n\n", st.InputState, st.BackgroundWork)
+
+	b.WriteString("## Self-Reminders & Input-Safe Interactive Delivery\n\n")
+	b.WriteString("- Schedule periodic (`--every 12h`), one-shot (`--after 15m`), or event-triggered (`--on quiescent`) self-reminders:\n")
+	b.WriteString("  - `archon-sanctuary reminders add --execution " + execID + " --id <id> [--every 12h|--after 15m|--on quiescent] --prompt \"<message>\"`\n")
+	b.WriteString("  - `archon-sanctuary reminders list --execution " + execID + "` | `remove --id <id>` | `clear`\n")
+	b.WriteString("- In `interactive` (`tmux`) mode, all reminders, WakeHooks, and nudges automatically wait in `PendingInteractive` if the operator is typing in the prompt box (`>` / `❯`) or while a turn is generating (`esc to cancel`), flushing only when the input box is empty.\n\n")
 
 	b.WriteString("## GoalChain & Self-Goal Directives\n\n")
 	if feat.GoalChain && feat.AgentSelfGoals {
