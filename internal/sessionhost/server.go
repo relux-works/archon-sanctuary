@@ -25,6 +25,7 @@ type Request struct {
 	HookID    string           `json:"hook_id,omitempty"`
 	Reminder  *Reminder        `json:"reminder,omitempty"`
 	RemID     string           `json:"reminder_id,omitempty"`
+	ModelCtrl *ModelSwitchControl `json:"model_ctrl,omitempty"`
 	Mode      string           `json:"mode,omitempty"`
 	SelfToken string           `json:"self_token,omitempty"`
 }
@@ -77,7 +78,7 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 				return
 			case <-ticker.C:
 				st := host.Snapshot()
-				if (st.Goal != nil && st.Goal.State == goal.StatusActive) || len(st.WakeHooks) > 0 {
+				if (st.Goal != nil && st.Goal.State == goal.StatusActive) || len(st.WakeHooks) > 0 || st.RevertOnEvent != "" {
 					_, _, _ = host.StepGoal(ctx)
 				}
 				if len(st.Reminders) > 0 {
@@ -229,6 +230,16 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		_, err = host.RemoveReminder(request.RemID)
 	case ReminderClearOp:
 		err = host.ClearReminders()
+	case ModelSetOp:
+		if request.ModelCtrl == nil {
+			err = errors.New("invalid_model_selection")
+		} else {
+			_, err = host.SwitchModel(*request.ModelCtrl)
+		}
+	case ModelRevertOp:
+		_, _, err = host.RevertModel()
+	case ModelStatusOp:
+		// state snapshot already includes Selection, SavedSelection, RevertOnEvent
 	default:
 		err = errors.New("unsupported_operation")
 	}

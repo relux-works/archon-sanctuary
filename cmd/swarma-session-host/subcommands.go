@@ -516,3 +516,65 @@ func remindersCmd(args []string) {
 		os.Exit(1)
 	}
 }
+
+func modelCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: archon-sanctuary model set|status|revert [flags]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("model "+sub, flag.ExitOnError)
+	var homeDir, execution, socket, vendor, model, reasoning, revertOn string
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	if sub == "set" {
+		flags.StringVar(&vendor, "vendor", "", "provider/vendor selection")
+		flags.StringVar(&model, "model", "", "model name to switch to")
+		flags.StringVar(&reasoning, "reasoning", "", "reasoning effort (low, medium, high, xhigh)")
+		flags.StringVar(&revertOn, "revert-on", "", "auto-revert trigger event: quiescent, goal_step, goal_completed, goal_stalled")
+	}
+	flags.Parse(args[1:])
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	req := sessionhost.Request{Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch}
+	switch sub {
+	case "set":
+		req.Op = sessionhost.ModelSetOp
+		req.ModelCtrl = &sessionhost.ModelSwitchControl{
+			Vendor:        vendor,
+			Model:         model,
+			Reasoning:     reasoning,
+			RevertOnEvent: revertOn,
+		}
+	case "revert":
+		req.Op = sessionhost.ModelRevertOp
+	case "status":
+		out := map[string]any{
+			"selection":       statusResp.State.Selection,
+			"saved_selection": statusResp.State.SavedSelection,
+			"revert_on_event": statusResp.State.RevertOnEvent,
+		}
+		json.NewEncoder(os.Stdout).Encode(out)
+		return
+	default:
+		fail("unknown_model_subcommand", 2)
+	}
+	resp, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}

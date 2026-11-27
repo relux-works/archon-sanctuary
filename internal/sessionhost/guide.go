@@ -32,6 +32,11 @@ func RenderGuide(st State) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Archon Sanctuary Session Host Operating Guide (`%s`)\n\n", execID)
 	fmt.Fprintf(&b, "- **Adapter / Harness**: `%s`\n", st.Adapter)
+	fmt.Fprintf(&b, "- **Selection**: vendor=`%s` model=`%s` reasoning=`%s`", st.Selection.Vendor, st.Selection.Model, st.Selection.Reasoning)
+	if st.SavedSelection != nil && st.RevertOnEvent != "" {
+		fmt.Fprintf(&b, " (auto-revert to `%s/%s` on `%s`)", st.SavedSelection.Model, st.SavedSelection.Reasoning, st.RevertOnEvent)
+	}
+	b.WriteByte('\n')
 	fmt.Fprintf(&b, "- **Execution Mode**: `%s`", mode)
 	if mode == ModeInteractive && st.TmuxSession != "" {
 		fmt.Fprintf(&b, " (tmux session: `%s`)", st.TmuxSession)

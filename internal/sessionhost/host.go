@@ -102,7 +102,9 @@ type State struct {
 	Execution       string               `json:"execution"`
 	RunnerInstance  string               `json:"runner_instance"`
 	Adapter         string               `json:"adapter"`
-	Selection       Selection            `json:"selection"`
+	Selection          Selection              `json:"selection"`
+	SavedSelection     *Selection             `json:"saved_selection,omitempty"`
+	RevertOnEvent      string                 `json:"revert_on_event,omitempty"`
 	Epoch           uint64               `json:"epoch"`
 	Sequence        uint64               `json:"sequence"`
 	Fence           string               `json:"fence"`

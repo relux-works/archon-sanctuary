@@ -57,6 +57,8 @@ func main() {
 		hooksCmd(os.Args[2:])
 	case "reminders":
 		remindersCmd(os.Args[2:])
+	case "model":
+		modelCmd(os.Args[2:])
 	case "switch-mode":
 		switchModeCmd(os.Args[2:])
 	case "attach":

@@ -200,7 +200,7 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	workDir := h.cfg.Workspace
 	seq := h.state.Sequence
 	goalEnabled := h.state.Features == nil || h.state.Features.GoalChain
-	hasHooks := h.wakeHooksEnabledLocked() && len(h.state.WakeHooks) > 0
+	hasHooks := (h.wakeHooksEnabledLocked() && len(h.state.WakeHooks) > 0) || len(h.state.Reminders) > 0 || h.state.RevertOnEvent != ""
 	h.mu.Unlock()
 
 	if pid == 0 && rSock != "" {
