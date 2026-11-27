@@ -18,6 +18,7 @@ type Features struct {
 	AutoUnstuck    bool `json:"auto_unstuck"`
 	GoalChain      bool `json:"goal_chain"`
 	AgentSelfGoals bool `json:"agent_self_goals"`
+	WakeHooks      bool `json:"wake_hooks"`
 	LiveModeSwitch bool `json:"live_mode_switch"`
 	ExternalAttach bool `json:"external_attach"`
 	ExternalPrompt bool `json:"external_prompt"`
@@ -36,6 +37,7 @@ func DefaultFeaturesForAccess(access string) Features {
 			AutoUnstuck:    true,
 			GoalChain:      true,
 			AgentSelfGoals: true,
+			WakeHooks:      true,
 			LiveModeSwitch: false,
 			ExternalAttach: false,
 			ExternalPrompt: false,
@@ -46,6 +48,7 @@ func DefaultFeaturesForAccess(access string) Features {
 		AutoUnstuck:    true,
 		GoalChain:      true,
 		AgentSelfGoals: true,
+		WakeHooks:      true,
 		LiveModeSwitch: true,
 		ExternalAttach: true,
 		ExternalPrompt: true,

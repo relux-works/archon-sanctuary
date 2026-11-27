@@ -28,7 +28,7 @@ func fail(code string, exit int) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: curator-session-host start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|switch-mode|attach [flags]", 2)
+		fail("usage: archon-sanctuary start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|hooks|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
 	case "start":
@@ -53,6 +53,8 @@ func main() {
 		rulesCmd(os.Args[2:])
 	case "goal":
 		goalCmd(os.Args[2:])
+	case "hooks":
+		hooksCmd(os.Args[2:])
 	case "switch-mode":
 		switchModeCmd(os.Args[2:])
 	case "attach":

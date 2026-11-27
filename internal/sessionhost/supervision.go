@@ -170,22 +170,15 @@ func (h *Host) GoalStatus() goal.Status {
 	return h.goalCtrl.Snapshot()
 }
 
-// StepGoal evaluates the Quiescence-Aware Goal Controller once.
+// StepGoal evaluates the Quiescence-Aware Goal Controller and registered WakeHooks once.
 func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	if h.goalCtrl == nil {
 		return false, goal.Status{State: goal.StatusInactive}, nil
-	}
-	if cur := h.goalCtrl.Snapshot(); cur.State != goal.StatusActive {
-		return false, cur, nil
 	}
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil {
 		h.mu.Unlock()
 		return false, goal.Status{}, errors.New("host_unavailable")
-	}
-	if h.state.Features != nil && !h.state.Features.GoalChain {
-		h.mu.Unlock()
-		return false, h.goalCtrl.Snapshot(), nil
 	}
 	idle := h.state.InputState == InputIdle && h.state.Fence == "open" && !h.state.StopRequested && !h.state.SecurityStopped
 	for _, r := range h.state.Records {
@@ -196,8 +189,24 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	}
 	pid := h.runnerPID
 	workDir := h.cfg.Workspace
+	seq := h.state.Sequence
+	goalEnabled := h.state.Features == nil || h.state.Features.GoalChain
+	hasHooks := h.wakeHooksEnabledLocked() && len(h.state.WakeHooks) > 0
 	h.mu.Unlock()
 
+	cur := h.goalCtrl.Snapshot()
+	if cur.State != goal.StatusActive || !goalEnabled {
+		if hasHooks && idle {
+			bg := h.goalCtrl.AddBackgroundTask(0) + goal.CountDescendantProcesses(pid)
+			if bg == 0 {
+				h.FireWakeHooks(ctx, WakeEventQuiescent, fmt.Sprintf("quiescent-seq-%d", seq), "idle_no_bg")
+			}
+		}
+		return false, cur, nil
+	}
+
+	prevState := cur.State
+	prevIdx := cur.CurrentIndex
 	prompt, shouldNudge, st := h.goalCtrl.Step(ctx, goal.Observation{
 		InputIdle: idle,
 		RunnerPID: pid,
@@ -214,6 +223,19 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 		_ = h.persistLocked(next)
 	}
 	h.mu.Unlock()
+
+	if hasHooks {
+		if st.State == goal.StatusCompleted && prevState != goal.StatusCompleted {
+			h.FireWakeHooks(ctx, WakeEventGoalCompleted, fmt.Sprintf("goal-completed-%s", st.Spec.ID), st.Spec.Objective)
+		} else if st.State == goal.StatusExhausted && prevState != goal.StatusExhausted {
+			h.FireWakeHooks(ctx, WakeEventGoalStalled, fmt.Sprintf("goal-stalled-%s-%d", st.Spec.ID, st.CurrentIndex), st.LastReason)
+		} else if st.CurrentIndex > prevIdx {
+			h.FireWakeHooks(ctx, WakeEventGoalStep, fmt.Sprintf("goal-step-%s-%d", st.Spec.ID, st.CurrentIndex), st.Spec.Objective)
+		}
+		if idle && st.ActiveBackgroundWork == 0 {
+			h.FireWakeHooks(ctx, WakeEventQuiescent, fmt.Sprintf("quiescent-seq-%d-step-%d-nudge-%d", seq, st.CurrentIndex, st.NudgesSent), "quiescent")
+		}
+	}
 
 	if shouldNudge && prompt != "" {
 		nudgeID := fmt.Sprintf("%s-s%d-nudge-%d", st.Spec.ID, st.CurrentIndex+1, st.NudgesSent)

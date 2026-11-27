@@ -121,6 +121,7 @@ type State struct {
 	NativeSession   string               `json:"native_session,omitempty"`
 	Goal            *goal.Status         `json:"goal,omitempty"`
 	UnstuckEvents   []UnstuckEvent       `json:"unstuck_events,omitempty"`
+	WakeHooks       []WakeHook           `json:"wake_hooks,omitempty"`
 	BackgroundWork  int                  `json:"background_work,omitempty"`
 }
 

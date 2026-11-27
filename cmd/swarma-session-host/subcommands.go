@@ -278,6 +278,81 @@ func goalCmd(args []string) {
 	}
 }
 
+func hooksCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: hooks add|list|remove|clear [flags]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("hooks "+sub, flag.ExitOnError)
+	var homeDir, execution, socket, id, eventsCSV, targetExec, tmuxSess, cmdStr, promptTpl string
+	var once bool
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	if sub == "add" {
+		flags.StringVar(&id, "id", "", "wake hook ID")
+		flags.StringVar(&eventsCSV, "on", "quiescent,goal_completed,goal_stalled", "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck")
+		flags.StringVar(&targetExec, "notify-execution", "", "supervisor session execution ID to wake")
+		flags.StringVar(&tmuxSess, "tmux", "", "supervisor tmux session to notify")
+		flags.StringVar(&cmdStr, "command", "", "local shell command to run on wake")
+		flags.StringVar(&promptTpl, "prompt", "", "custom wake prompt message")
+		flags.BoolVar(&once, "once", false, "fire once then remove automatically")
+	} else if sub == "remove" {
+		flags.StringVar(&id, "id", "", "wake hook ID to remove")
+	}
+	flags.Parse(args[1:])
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	req := sessionhost.Request{Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch}
+	switch sub {
+	case "add":
+		var evs []string
+		for _, p := range strings.Split(eventsCSV, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				evs = append(evs, p)
+			}
+		}
+		req.Op = sessionhost.HookAddOp
+		req.Hook = &sessionhost.WakeHook{
+			ID:              id,
+			Events:          evs,
+			TargetExecution: targetExec,
+			TmuxSession:     tmuxSess,
+			Command:         cmdStr,
+			PromptTemplate:  promptTpl,
+			Once:            once,
+		}
+	case "list":
+		json.NewEncoder(os.Stdout).Encode(statusResp.State.WakeHooks)
+		return
+	case "remove":
+		req.Op = sessionhost.HookRemoveOp
+		req.HookID = id
+	case "clear":
+		req.Op = sessionhost.HookClearOp
+	default:
+		fail("unknown_hooks_subcommand", 2)
+	}
+	resp, err := sessionhost.Call(ctx, socket, req)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	json.NewEncoder(os.Stdout).Encode(resp)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
 func switchModeCmd(args []string) {
 	flags := flag.NewFlagSet("switch-mode", flag.ExitOnError)
 	var homeDir, execution, socket, mode string

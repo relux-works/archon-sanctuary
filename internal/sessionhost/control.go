@@ -11,6 +11,10 @@ const (
 	GoalStatusOp ControlOperation = "goal.status"
 	GoalAdvance  ControlOperation = "goal.advance"
 	SwitchModeOp ControlOperation = "switch_mode"
+	HookAddOp    ControlOperation = "hook.add"
+	HookListOp   ControlOperation = "hook.list"
+	HookRemoveOp ControlOperation = "hook.remove"
+	HookClearOp  ControlOperation = "hook.clear"
 )
 
 // CapabilityName is a declaration, never a grant or caller authentication.

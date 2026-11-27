@@ -30,7 +30,7 @@ func RenderGuide(st State) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Curator Session Host Operating Guide (`%s`)\n\n", execID)
+	fmt.Fprintf(&b, "# Archon Sanctuary Session Host Operating Guide (`%s`)\n\n", execID)
 	fmt.Fprintf(&b, "- **Adapter / Harness**: `%s`\n", st.Adapter)
 	fmt.Fprintf(&b, "- **Execution Mode**: `%s`", mode)
 	if mode == ModeInteractive && st.TmuxSession != "" {
@@ -39,15 +39,16 @@ func RenderGuide(st State) string {
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "- **Access Mode**: `%s`\n", access)
 	fmt.Fprintf(&b, "- **Auto-Unstuck**: `%v` (events triggered: %d)\n", feat.AutoUnstuck, len(st.UnstuckEvents))
+	fmt.Fprintf(&b, "- **WakeHooks**: `%v` (registered: %d)\n", feat.WakeHooks, len(st.WakeHooks))
 	fmt.Fprintf(&b, "- **Input State**: `%s` | **Background Children**: `%d`\n\n", st.InputState, st.BackgroundWork)
 
 	b.WriteString("## GoalChain & Self-Goal Directives\n\n")
 	if feat.GoalChain && feat.AgentSelfGoals {
 		b.WriteString("- **Agent Self-Goals (`ENABLED`)**: You are authorized to define, inspect, and advance your own multi-step `GoalChain` inside this session using your injected `CURATOR_SESSION_SELF_TOKEN`.\n")
 		b.WriteString("- **Commands**:\n")
-		b.WriteString("  - Set a multi-step goal chain: `curator-session-host goal set --step \"<step 1 objective>[::<check-cmd>]\" --step \"<step 2 objective>[::<check-cmd>]\"`\n")
-		b.WriteString("  - Check active goal status: `curator-session-host goal status`\n")
-		b.WriteString("  - Advance current step on completion: `curator-session-host goal advance`\n")
+		b.WriteString("  - Set a multi-step goal chain: `archon-sanctuary goal set --step \"<step 1 objective>[::<check-cmd>]\" --step \"<step 2 objective>[::<check-cmd>]\"`\n")
+		b.WriteString("  - Check active goal status: `archon-sanctuary goal status`\n")
+		b.WriteString("  - Advance current step on completion: `archon-sanctuary goal advance`\n")
 	} else {
 		b.WriteString("- **Agent Self-Goals (`DISABLED`)**: Do NOT attempt to create or mutate self-goals (`goal set` / `goal clear` from inside the session are disabled by policy).\n")
 	}

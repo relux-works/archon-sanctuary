@@ -21,6 +21,8 @@ type Request struct {
 	Notice    Notice           `json:"notice,omitempty"`
 	Offset    int              `json:"offset,omitempty"`
 	Goal      *GoalControl     `json:"goal,omitempty"`
+	Hook      *WakeHook        `json:"hook,omitempty"`
+	HookID    string           `json:"hook_id,omitempty"`
 	Mode      string           `json:"mode,omitempty"`
 	SelfToken string           `json:"self_token,omitempty"`
 }
@@ -92,7 +94,7 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 
 func execute(ctx context.Context, timeout time.Duration, host *Host, request Request) Response {
 	state := host.Snapshot()
-	if request.Op != "status" && request.Op != "observe" && request.Op != GoalStatusOp && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
+	if request.Op != "status" && request.Op != "observe" && request.Op != GoalStatusOp && request.Op != HookListOp && (request.Execution != state.Execution || request.Epoch != state.Epoch) {
 		return Response{Code: "stale_session", State: state}
 	}
 	var err error
@@ -154,6 +156,18 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		_, err = host.SwitchMode(callCtx, request.Mode)
+	case HookAddOp:
+		if request.Hook == nil {
+			err = errors.New("invalid_wake_hook")
+		} else {
+			_, err = host.AddWakeHook(*request.Hook)
+		}
+	case HookListOp:
+		// state snapshot already includes WakeHooks
+	case HookRemoveOp:
+		err = host.RemoveWakeHook(request.HookID)
+	case HookClearOp:
+		err = host.ClearWakeHooks()
 	default:
 		err = errors.New("unsupported_operation")
 	}
