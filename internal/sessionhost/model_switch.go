@@ -60,6 +60,9 @@ func (h *Host) SwitchModel(ctrl ModelSwitchControl) (State, error) {
 	if h.ctx.Err() != nil || h.err != nil {
 		return State{}, errors.New("host_unavailable")
 	}
+	if h.state.Features != nil && !h.state.Features.ModelSwitch {
+		return State{}, ErrAccessLocked
+	}
 	next := cloneState(h.state)
 	if ctrl.RevertOnEvent != "" && next.SavedSelection == nil {
 		prev := next.Selection

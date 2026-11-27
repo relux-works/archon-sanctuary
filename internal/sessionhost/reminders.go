@@ -249,6 +249,9 @@ func (h *Host) AddReminder(rem Reminder, now time.Time) ([]Reminder, error) {
 	if h.ctx.Err() != nil || h.err != nil {
 		return nil, errors.New("host_unavailable")
 	}
+	if h.state.Features != nil && !h.state.Features.Reminders {
+		return nil, ErrAccessLocked
+	}
 	next := cloneState(h.state)
 	replaced := false
 	for i := range next.Reminders {
@@ -276,6 +279,9 @@ func (h *Host) RemoveReminder(id string) ([]Reminder, error) {
 	defer h.mu.Unlock()
 	if h.ctx.Err() != nil || h.err != nil {
 		return nil, errors.New("host_unavailable")
+	}
+	if h.state.Features != nil && !h.state.Features.Reminders {
+		return nil, ErrAccessLocked
 	}
 	next := cloneState(h.state)
 	var filtered []Reminder

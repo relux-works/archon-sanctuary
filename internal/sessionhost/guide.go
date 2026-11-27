@@ -45,14 +45,23 @@ func RenderGuide(st State) string {
 	fmt.Fprintf(&b, "- **Access Mode**: `%s`\n", access)
 	fmt.Fprintf(&b, "- **Auto-Unstuck**: `%v` (events triggered: %d)\n", feat.AutoUnstuck, len(st.UnstuckEvents))
 	fmt.Fprintf(&b, "- **WakeHooks**: `%v` (registered: %d)\n", feat.WakeHooks, len(st.WakeHooks))
-	fmt.Fprintf(&b, "- **Reminders**: `%d` active | **Pending Interactive Queue**: `%d`\n", len(st.Reminders), len(st.PendingInteractive))
+	fmt.Fprintf(&b, "- **Reminders**: `%v` (active: %d) | **ModelSwitch**: `%v` | **Pending Interactive Queue**: `%d`\n", feat.Reminders, len(st.Reminders), feat.ModelSwitch, len(st.PendingInteractive))
 	fmt.Fprintf(&b, "- **Input State**: `%s` | **Background Children**: `%d`\n\n", st.InputState, st.BackgroundWork)
 
-	b.WriteString("## Self-Reminders & Input-Safe Interactive Delivery\n\n")
-	b.WriteString("- Schedule periodic (`--every 12h`), one-shot (`--after 15m`), or event-triggered (`--on quiescent`) self-reminders:\n")
-	b.WriteString("  - `archon-sanctuary reminders add --execution " + execID + " --id <id> [--every 12h|--after 15m|--on quiescent] --prompt \"<message>\"`\n")
-	b.WriteString("  - `archon-sanctuary reminders list --execution " + execID + "` | `remove --id <id>` | `clear`\n")
-	b.WriteString("- In `interactive` (`tmux`) mode, all reminders, WakeHooks, and nudges automatically wait in `PendingInteractive` if the operator is typing in the prompt box (`>` / `❯`) or while a turn is generating (`esc to cancel`), flushing only when the input box is empty.\n\n")
+	if feat.Reminders {
+		b.WriteString("## Self-Reminders & Input-Safe Interactive Delivery (`ENABLED`)\n\n")
+		b.WriteString("- Schedule periodic (`--every 6h`), one-shot (`--after 15m`), or event-triggered (`--on quiescent`) self-reminders:\n")
+		b.WriteString("  - `archon-sanctuary reminders add --execution " + execID + " --id <id> [--every 6h|--after 15m|--on quiescent] --prompt \"<message>\"`\n")
+		b.WriteString("  - `archon-sanctuary reminders list --execution " + execID + "` | `remove --id <id>` | `clear`\n")
+		b.WriteString("- In `interactive` (`tmux`) mode, all reminders, WakeHooks, and nudges wait in `PendingInteractive` while the operator is typing (`>` / `❯`) or while a turn is generating, flushing only when the input box is empty.\n\n")
+	}
+
+	if feat.ModelSwitch {
+		b.WriteString("## Dynamic Model & Reasoning Self-Switch (`ENABLED`)\n\n")
+		b.WriteString("- **Token & Latency Economy**: For mechanical tasks (worktree cleanups, boilerplate edits, test runs), switch reasoning effort down to `low` or `medium` (or a lighter model) and arm `--revert-on goal_step` or `--revert-on quiescent` so Sanctuary automatically restores your primary `high` selection when the step/turn finishes:\n")
+		b.WriteString("  - `archon-sanctuary model set --execution " + execID + " [--model <model>] --reasoning low --revert-on goal_step`\n")
+		b.WriteString("  - `archon-sanctuary model status --execution " + execID + "` | `archon-sanctuary model revert --execution " + execID + "`\n\n")
+	}
 
 	b.WriteString("## GoalChain & Self-Goal Directives\n\n")
 	if feat.GoalChain && feat.AgentSelfGoals {
