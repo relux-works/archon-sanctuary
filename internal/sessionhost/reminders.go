@@ -152,6 +152,12 @@ func (h *Host) EnqueueInteractive(ctx context.Context, source, prompt string) (b
 		h.mu.Unlock()
 		return false, errors.New("host_unavailable")
 	}
+	for _, existing := range h.state.PendingInteractive {
+		if existing.Prompt == prompt {
+			h.mu.Unlock()
+			return h.FlushInteractiveQueue(ctx)
+		}
+	}
 	item := InteractiveQueueItem{
 		ID:        fmt.Sprintf("iq-%d", time.Now().UnixNano()),
 		Source:    source,
