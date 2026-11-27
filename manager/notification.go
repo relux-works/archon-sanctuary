@@ -8,13 +8,13 @@ import (
 	"slices"
 	"time"
 
-	claudedriver "github.com/relux-works/curator-runtimes/pkg/agentic/systems/claude/sessiondriver"
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/curator-session-host/internal/goal"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	host "github.com/relux-works/curator-session-host/internal/sessionhost"
+	claudedriver "github.com/relux-works/archon-pantheon/pkg/agentic/systems/claude/sessiondriver"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	host "github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 type Selection = host.Selection

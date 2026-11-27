@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 // A manual accepted connection permits precise acceptance-time/credential

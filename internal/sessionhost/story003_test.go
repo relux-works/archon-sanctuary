@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/curator-session-host/internal/goal"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 type fakeTmux struct {

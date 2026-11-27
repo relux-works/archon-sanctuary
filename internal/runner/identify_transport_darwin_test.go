@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 // Positive wire fixtures gate the ordinary reaper before its first lock, so a

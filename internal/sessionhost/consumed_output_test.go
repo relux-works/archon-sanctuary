@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 // Six maximum legal frames cross the retained bound without deadlock or loss of

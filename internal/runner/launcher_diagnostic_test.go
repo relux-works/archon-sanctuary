@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 // The classifier recognizes only the exact line across arbitrary fragmentation;

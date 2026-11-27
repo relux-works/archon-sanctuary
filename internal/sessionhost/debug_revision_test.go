@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
 )
 
 // R4-F01: exercise the production driver hook, not a separate redactor.

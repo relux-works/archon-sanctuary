@@ -14,11 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/admission"
-	"github.com/relux-works/curator-session-host/internal/goal"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/unstuck"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/unstuck"
 )
 
 const MaxRecords = 32

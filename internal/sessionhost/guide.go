@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/curator-session-host/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/goal"
 )
 
 const ExecutionEnv = "CURATOR_SESSION_EXECUTION"

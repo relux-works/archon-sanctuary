@@ -3,7 +3,7 @@ package sessionhost
 import (
 	"testing"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
 )
 
 // Regression tests for a nil grant delivery and a lost native thread.

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/runner"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 )
 
 // ProtocolState retains bounded outgoing frames and protocol metadata. Incoming

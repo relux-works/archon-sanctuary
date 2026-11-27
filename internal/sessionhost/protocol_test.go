@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 // This child implements bounded synthetic RPC examples, not a real harness.

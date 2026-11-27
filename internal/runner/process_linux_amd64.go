@@ -16,7 +16,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 // The required GET_INFO and namespace ioctl ABI is present in upstream v6.13.

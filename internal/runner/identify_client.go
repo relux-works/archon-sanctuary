@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 var errIdentifyUnavailable = errors.New("identify_unavailable")

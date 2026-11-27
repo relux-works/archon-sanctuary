@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 // signalFixture is a test runner peer with one actual owned, unreaped child.

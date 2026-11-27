@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 // The real Codex driver emits initialized + thread/start in one transition.

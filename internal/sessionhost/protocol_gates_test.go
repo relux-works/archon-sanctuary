@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 type securityProtocol struct {

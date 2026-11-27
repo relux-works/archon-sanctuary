@@ -1,6 +1,6 @@
 package sessionhost
 
-import "github.com/relux-works/curator-session-host/internal/goal"
+import "github.com/relux-works/archon-sanctuary/internal/goal"
 
 // ControlOperation defines host control socket operations.
 type ControlOperation string

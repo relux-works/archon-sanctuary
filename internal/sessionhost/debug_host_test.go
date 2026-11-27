@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/runner"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 )
 
 // debugProtocolConfig mirrors the external protocol fixture setup for in-package

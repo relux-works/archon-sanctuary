@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	"github.com/relux-works/curator-session-host/internal/runner"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 )
 
 // debugProbeReport is written by the inert probe child about itself: its own

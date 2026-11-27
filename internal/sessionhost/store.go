@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/relux-works/curator-session-host/internal/admission"
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 type store struct {

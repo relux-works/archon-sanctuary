@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-session-host/manager"
+	"github.com/relux-works/archon-sanctuary/manager"
 )
 
 func TestPublicManagerRejectsInvalidOptions(t *testing.T) {

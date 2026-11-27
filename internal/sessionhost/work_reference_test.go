@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/curator-runtimes/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/curator-runtimes/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 // Work mode uses the same real private endpoint epoch check: stale enqueue,

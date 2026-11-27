@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/curator-runtimes/pkg/sessiondriver/fixtureengine"
-	"github.com/relux-works/curator-session-host/internal/runner"
-	"github.com/relux-works/curator-session-host/internal/sessionhost"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureengine"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
 )
 
 func TestFixtureProcess(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
 )
 
 // ParseAuthorizedEd25519Keys parses OpenSSH "ssh-ed25519 AAAA...", raw base64,

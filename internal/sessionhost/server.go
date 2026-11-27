@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/goal"
-	"github.com/relux-works/curator-session-host/internal/localipc"
-	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 )
 
 type Request struct {

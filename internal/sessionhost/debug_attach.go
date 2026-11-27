@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/relux-works/curator-session-host/internal/runner"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
 )
 
 // These types are deliberately private: no caller-facing activation, launcher
