@@ -97,7 +97,7 @@ func BuiltinRules() []Rule {
 		{
 			ID:         "transient-stream-drop-retry",
 			Harness:    "*",
-			Match:      `(?i)(tls: bad record MAC|stream disconnected|connection reset by peer)`,
+			Match:      `(?i)(tls: bad record MAC|stream disconnected|connection reset by peer|There was a network issue connecting to the server|Error ID: [0-9a-f-]+)`,
 			Action:     ActionContinue,
 			Payload:    "continue",
 			CooldownMs: 5000,
