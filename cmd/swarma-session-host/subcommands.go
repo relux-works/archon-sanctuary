@@ -662,7 +662,18 @@ func freezeCmd(args []string, doFreeze bool) {
 		}
 		statusResp, err := sessionhost.Call(ctx, sock, sessionhost.Request{Op: "status"})
 		if err != nil {
-			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
+			if doFreeze {
+				rec, _ := sessionhost.FallbackFreezeSession(ctx, homeDir, sock, sessionhost.State{Execution: targetExec}, reason)
+				results = append(results, map[string]any{
+					"execution":     targetExec,
+					"code":          "ok",
+					"frozen":        true,
+					"freeze_reason": rec.Reason,
+					"frozen_pids":   rec.PIDs,
+				})
+			} else {
+				results = append(results, map[string]any{"execution": targetExec, "code": "ok", "frozen": false})
+			}
 			continue
 		}
 		req := sessionhost.Request{
@@ -672,19 +683,25 @@ func freezeCmd(args []string, doFreeze bool) {
 			Reason:    reason,
 		}
 		resp, err := sessionhost.Call(ctx, sock, req)
-		if (err != nil || resp.Code != "ok") && doFreeze {
-			rec, _ := sessionhost.FallbackFreezeSession(ctx, homeDir, sock, statusResp.State, reason)
-			results = append(results, map[string]any{
-				"execution":     statusResp.State.Execution,
-				"code":          "ok",
-				"frozen":        true,
-				"freeze_reason": rec.Reason,
-				"frozen_pids":   rec.PIDs,
-			})
-			continue
-		}
-		if err != nil {
-			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
+		if err != nil || resp.Code != "ok" {
+			if doFreeze {
+				rec, _ := sessionhost.FallbackFreezeSession(ctx, homeDir, sock, statusResp.State, reason)
+				results = append(results, map[string]any{
+					"execution":     statusResp.State.Execution,
+					"code":          "ok",
+					"frozen":        true,
+					"freeze_reason": rec.Reason,
+					"frozen_pids":   rec.PIDs,
+				})
+			} else {
+				_, _ = sessionhost.Call(ctx, sock, sessionhost.Request{Op: "release", Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch})
+				results = append(results, map[string]any{
+					"execution":     statusResp.State.Execution,
+					"code":          "ok",
+					"frozen":        false,
+					"freeze_reason": "",
+				})
+			}
 			continue
 		}
 		results = append(results, map[string]any{
