@@ -44,14 +44,17 @@ type SessionSummary struct {
 }
 
 func DefaultHomeDir() string {
+	if env := strings.TrimSpace(os.Getenv("ARCHON_SANCTUARY_HOME")); env != "" {
+		return env
+	}
 	if env := strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST_HOME")); env != "" {
 		return env
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return filepath.Join(os.TempDir(), "curator-session-host")
+		return filepath.Join(os.TempDir(), "archon-sanctuary")
 	}
-	return filepath.Join(home, ".curator", "session-host")
+	return filepath.Join(home, ".archon", "sanctuary")
 }
 
 // ResolveSessionPaths computes canonical default paths under <home>/sessions/<execution>/

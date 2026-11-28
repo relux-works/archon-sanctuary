@@ -81,7 +81,7 @@ func serve(args []string, withRunner bool) int {
 	var cfg sessionhost.Config
 	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr string
 	var runnerPID int
-	flags.StringVar(&homeDir, "home", "", "session-host home directory (defaults to ~/.curator/session-host)")
+	flags.StringVar(&homeDir, "home", "", "sanctuary home directory (defaults to ~/.archon/sanctuary)")
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
@@ -185,6 +185,8 @@ func serve(args []string, withRunner bool) int {
 		plan.Env = append(slices.Clone(plan.Env),
 			sessionhost.SelfTokenEnv+"="+cfg.SelfToken,
 			sessionhost.ExecutionEnv+"="+cfg.Execution,
+			sessionhost.LegacySelfTokenEnv+"="+cfg.SelfToken,
+			sessionhost.LegacyExecutionEnv+"="+cfg.Execution,
 		)
 		srv, err := runner.Start(runner.Config{
 			Socket:     cfg.Socket,

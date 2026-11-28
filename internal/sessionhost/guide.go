@@ -7,7 +7,10 @@ import (
 	"github.com/relux-works/archon-sanctuary/internal/goal"
 )
 
-const ExecutionEnv = "CURATOR_SESSION_EXECUTION"
+const (
+	ExecutionEnv       = "ARCHON_SESSION_EXECUTION"
+	LegacyExecutionEnv = "CURATOR_SESSION_EXECUTION"
+)
 
 // RenderGuide dynamically synthesizes session operating instructions tailored
 // to the session's resolved Features, AccessMode, Mode, and active GoalChain.
@@ -72,7 +75,7 @@ func RenderGuide(st State) string {
 
 	b.WriteString("## GoalChain & Self-Goal Directives\n\n")
 	if feat.GoalChain && feat.AgentSelfGoals {
-		b.WriteString("- **Agent Self-Goals (`ENABLED`)**: You are authorized to define, inspect, and advance your own multi-step `GoalChain` inside this session using your injected `CURATOR_SESSION_SELF_TOKEN`.\n")
+		b.WriteString("- **Agent Self-Goals (`ENABLED`)**: You are authorized to define, inspect, and advance your own multi-step `GoalChain` inside this session using your injected `ARCHON_SESSION_SELF_TOKEN`.\n")
 		b.WriteString("- **Commands**:\n")
 		b.WriteString("  - Set a multi-step goal chain: `archon-sanctuary goal set --step \"<step 1 objective>[::<check-cmd>]\" --step \"<step 2 objective>[::<check-cmd>]\"`\n")
 		b.WriteString("  - Check active goal status: `archon-sanctuary goal status`\n")

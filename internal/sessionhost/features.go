@@ -10,7 +10,10 @@ import (
 	"strings"
 )
 
-const SelfTokenEnv = "CURATOR_SESSION_SELF_TOKEN"
+const (
+	SelfTokenEnv       = "ARCHON_SESSION_SELF_TOKEN"
+	LegacySelfTokenEnv = "CURATOR_SESSION_SELF_TOKEN"
+)
 
 var ErrAccessLocked = errors.New("access_locked")
 

@@ -17,12 +17,19 @@ import (
 	"github.com/relux-works/archon-sanctuary/internal/unstuck"
 )
 
+func envOrLegacy(primary, legacy string) string {
+	if v := os.Getenv(primary); v != "" {
+		return v
+	}
+	return os.Getenv(legacy)
+}
+
 func resolveSocket(homeDir, execution, socket string) string {
 	if socket != "" {
 		return socket
 	}
 	if execution == "" {
-		execution = os.Getenv(sessionhost.ExecutionEnv)
+		execution = envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
 	}
 	if execution != "" {
 		return sessionhost.ResolveSessionPaths(homeDir, execution, "", "", "").HostSocket
@@ -34,8 +41,8 @@ func guideCmd(args []string) {
 	flags := flag.NewFlagSet("guide", flag.ExitOnError)
 	var homeDir, execution, socket string
 	var timeout time.Duration
-	flags.StringVar(&homeDir, "home", "", "session-host home directory")
-	flags.StringVar(&execution, "execution", os.Getenv(sessionhost.ExecutionEnv), "execution identifier")
+	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
+	flags.StringVar(&execution, "execution", envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv), "execution identifier")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 3*time.Second, "request deadline")
 	flags.Parse(args)
@@ -249,7 +256,7 @@ func goalCmd(args []string) {
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
-	flags.StringVar(&selfToken, "self-token", os.Getenv(sessionhost.SelfTokenEnv), "agent self-token")
+	flags.StringVar(&selfToken, "self-token", envOrLegacy(sessionhost.SelfTokenEnv, sessionhost.LegacySelfTokenEnv), "agent self-token")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "set" {
 		flags.StringVar(&objective, "objective", "", "goal objective")

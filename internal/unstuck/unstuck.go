@@ -67,6 +67,9 @@ type Engine struct {
 }
 
 func DefaultConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv("ARCHON_UNSTUCK_CONFIG")); env != "" {
+		return env
+	}
 	if env := strings.TrimSpace(os.Getenv("CURATOR_UNSTUCK_CONFIG")); env != "" {
 		return env
 	}
@@ -74,11 +77,23 @@ func DefaultConfigPath() string {
 	if err != nil || home == "" {
 		return ""
 	}
-	jsonPath := filepath.Join(home, ".curator", "unstuck.json")
-	if _, err := os.Stat(jsonPath); err == nil {
-		return jsonPath
+	archonJSON := filepath.Join(home, ".archon", "sanctuary", "unstuck.json")
+	if _, err := os.Stat(archonJSON); err == nil {
+		return archonJSON
 	}
-	return filepath.Join(home, ".curator", "unstuck.toml")
+	archonTOML := filepath.Join(home, ".archon", "sanctuary", "unstuck.toml")
+	if _, err := os.Stat(archonTOML); err == nil {
+		return archonTOML
+	}
+	legacyJSON := filepath.Join(home, ".curator", "unstuck.json")
+	if _, err := os.Stat(legacyJSON); err == nil {
+		return legacyJSON
+	}
+	legacyTOML := filepath.Join(home, ".curator", "unstuck.toml")
+	if _, err := os.Stat(legacyTOML); err == nil {
+		return legacyTOML
+	}
+	return archonTOML
 }
 
 func BuiltinRules() []Rule {
