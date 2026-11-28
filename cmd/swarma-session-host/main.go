@@ -207,6 +207,30 @@ func serve(args []string, withRunner bool) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if withRunner && cfg.Mode != sessionhost.ModeInteractive && cfg.Socket != "" {
+		go func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					rctx, rcancel := context.WithTimeout(ctx, 300*time.Millisecond)
+					if rc, err := runner.Dial(rctx, cfg.Socket); err == nil {
+						if rstat, err := rc.Call(rctx, runner.Request{Op: "status", Execution: cfg.Execution}); err == nil && rstat.Exited {
+							rc.Close()
+							rcancel()
+							cancel()
+							return
+						}
+						rc.Close()
+					}
+					rcancel()
+				}
+			}
+		}()
+	}
 	if cfg.AccessMode == sessionhost.AccessRemote && listenAddr != "" {
 		authPath := cfg.AuthorizedKeysPath
 		if authPath == "" {

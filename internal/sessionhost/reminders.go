@@ -198,9 +198,11 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ready, _ := IsTmuxInputReady(pane)
-	if !ready {
-		return false, nil
+	if strings.TrimSpace(pane) != "" {
+		ready, _ := IsTmuxInputReady(pane)
+		if !ready {
+			return false, nil
+		}
 	}
 
 	var parts []string
