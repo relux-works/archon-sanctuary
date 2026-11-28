@@ -182,6 +182,7 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	if h.goalCtrl == nil {
 		return false, goal.Status{State: goal.StatusInactive}, nil
 	}
+	h.reconcileAppliedFixtureRecords(ctx)
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil {
 		h.mu.Unlock()
@@ -190,6 +191,16 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	if h.state.Frozen {
 		h.mu.Unlock()
 		return false, h.goalCtrl.Snapshot(), nil
+	}
+	hasQueued := false
+	for _, r := range h.state.Records {
+		if r.State == "queued" {
+			hasQueued = true
+			break
+		}
+	}
+	if hasQueued && h.state.Fence == "open" && h.runnerPID > 0 && goal.CountDescendantProcesses(h.runnerPID) == 0 {
+		h.wake()
 	}
 	idle := h.state.InputState == InputIdle && h.state.Fence == "open" && !h.state.StopRequested && !h.state.SecurityStopped
 	for _, r := range h.state.Records {
@@ -322,4 +333,61 @@ func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
 		_, _ = h.enqueueNotice(Notice{ID: noticeID, Prompt: res.Payload}, true)
 	}
 	return res, true
+}
+
+func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
+	h.mu.Lock()
+	if h.driver != nil || h.ctx.Err() != nil || h.err != nil || h.state.Frozen || h.state.Fence != "unknown" {
+		h.mu.Unlock()
+		return
+	}
+	hasUnknown := false
+	for _, r := range h.state.Records {
+		if r.State == "unknown" {
+			hasUnknown = true
+			break
+		}
+	}
+	if !hasUnknown {
+		h.mu.Unlock()
+		return
+	}
+	execID := h.state.Execution
+	epoch := h.state.Epoch
+	h.mu.Unlock()
+
+	rctx, cancel := context.WithTimeout(ctx, h.cfg.IOTimeout)
+	defer cancel()
+	read, err := h.client.Call(rctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: 0})
+	if err != nil || read.Code != "ok" || len(read.Data) == 0 {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx.Err() != nil || h.err != nil || h.state.Epoch != epoch {
+		return
+	}
+	next := cloneState(h.state)
+	changed := false
+	stillUnknown := false
+	for i := range next.Records {
+		if next.Records[i].State != "unknown" {
+			continue
+		}
+		if applied, aerr := h.cfg.Adapter.Applied(read.Data, next.Records[i].Notice.toAdapter(), h.cfg.Selection); aerr == nil && applied {
+			next.Records[i].State = "applied"
+			changed = true
+		} else {
+			stillUnknown = true
+		}
+	}
+	if changed {
+		if !stillUnknown && !next.StopRequested && !next.SecurityStopped && (next.Admission == nil || !next.Admission.Failed) {
+			next.Fence = "open"
+		}
+		if err := h.persistLocked(next); err == nil && next.Fence == "open" {
+			h.wake()
+		}
+	}
 }

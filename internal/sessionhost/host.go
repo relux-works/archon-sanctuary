@@ -713,6 +713,10 @@ func (h *Host) deliverNext() bool {
 		h.mu.Unlock()
 		return false
 	}
+	if h.driver == nil && h.runnerPID > 0 && h.state.Goal != nil && goal.CountDescendantProcesses(h.runnerPID) > 0 {
+		h.mu.Unlock()
+		return false
+	}
 	index := -1
 	for i, record := range h.state.Records {
 		if record.State == "queued" {
