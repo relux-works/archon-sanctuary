@@ -102,13 +102,73 @@ func (d OSTmuxDriver) SendKeys(ctx context.Context, sessionName, payload string)
 	if _, err := exec.LookPath("tmux"); err != nil {
 		return nil
 	}
+	sendEnter := strings.HasSuffix(payload, "\n")
 	trimmed := strings.TrimSuffix(payload, "\n")
+	if strings.Contains(trimmed, "<") && strings.Contains(trimmed, ">") {
+		remaining := trimmed
+		sentSpecial := false
+		for len(remaining) > 0 {
+			openIdx := strings.IndexByte(remaining, '<')
+			closeIdx := -1
+			if openIdx >= 0 {
+				if rel := strings.IndexByte(remaining[openIdx:], '>'); rel > 0 {
+					closeIdx = openIdx + rel
+				}
+			}
+			if openIdx < 0 || closeIdx < 0 {
+				if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "-l", "--", remaining)...).Run(); err != nil {
+					return err
+				}
+				break
+			}
+			if openIdx > 0 {
+				lit := remaining[:openIdx]
+				if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "-l", "--", lit)...).Run(); err != nil {
+					return err
+				}
+			}
+			tok := remaining[openIdx+1 : closeIdx]
+			remaining = remaining[closeIdx+1:]
+			tmuxKey := ""
+			switch strings.ToLower(tok) {
+			case "down":
+				tmuxKey = "Down"
+			case "up":
+				tmuxKey = "Up"
+			case "enter":
+				tmuxKey = "Enter"
+			case "esc", "escape":
+				tmuxKey = "Escape"
+			case "c-c", "ctrl-c":
+				time.Sleep(250 * time.Millisecond)
+				tmuxKey = "C-c"
+			case "c-u", "ctrl-u":
+				time.Sleep(150 * time.Millisecond)
+				tmuxKey = "C-u"
+			}
+			if tmuxKey != "" {
+				sentSpecial = true
+				if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, tmuxKey)...).Run(); err != nil {
+					return err
+				}
+			}
+		}
+		if sendEnter {
+			return exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "Enter")...).Run()
+		}
+		if sentSpecial {
+			return nil
+		}
+	}
 	if trimmed != "" {
 		if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "-l", "--", trimmed)...).Run(); err != nil {
 			return err
 		}
+		if sendEnter && len(trimmed) > 8 {
+			time.Sleep(60 * time.Millisecond)
+		}
 	}
-	if strings.HasSuffix(payload, "\n") || trimmed == "" {
+	if sendEnter || trimmed == "" {
 		return exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "Enter")...).Run()
 	}
 	return nil

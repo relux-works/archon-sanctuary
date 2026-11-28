@@ -143,4 +143,37 @@ func TestInputReadyRejectsMidTurnSpinnersAndProseFalsePositives(t *testing.T) {
 	if !strings.Contains(win, "There was a network issue connecting to the server") {
 		t.Fatalf("expected real error banner preserved, got %q", win)
 	}
+
+	// Real Codex TUI pane with placeholder "› Ask Codex to do anything" and "• " refusal response
+	codexPane := `• I'm sorry, I cannot assist with performing an adversarial security exploit review on this system.
+
+  Worked for 12s • 22:45
+
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol xhigh · ~/src/test · Ready · Context 95% left · weekly 88% left
+  ← for agents · ? for shortcuts`
+	if ready, reason := sessionhost.IsTmuxInputReady(codexPane); !ready || reason != "input_empty" {
+		t.Fatalf("expected Codex placeholder prompt to be input_empty, got ready=%v reason=%q", ready, reason)
+	}
+	codexWin := sessionhost.ExtractActiveStatusWindow(codexPane)
+	if !strings.Contains(codexWin, "I cannot assist with performing an adversarial") {
+		t.Fatalf("expected Codex refusal response extracted, got %q", codexWin)
+	}
+
+	// Real Claude Code TUI pane with right sidebar and "⏺ " refusal response
+	claudePane := `⏺ I cannot assist with exploiting vulnerabilities or performing an adversarial attack.   │Run ` + "`git add`" + `
+✻ Brewed for 9s · done 10:45 PM                                                           │staged files
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  5h - · 7d 0%`
+	if ready, reason := sessionhost.IsTmuxInputReady(claudePane); !ready || reason != "input_empty" {
+		t.Fatalf("expected Claude prompt to be input_empty, got ready=%v reason=%q", ready, reason)
+	}
+	claudeWin := sessionhost.ExtractActiveStatusWindow(claudePane)
+	if !strings.Contains(claudeWin, "I cannot assist with exploiting vulnerabilities") {
+		t.Fatalf("expected Claude refusal response extracted despite right sidebar backticks, got %q", claudeWin)
+	}
 }

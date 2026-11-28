@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	WakeEventQuiescent     = "quiescent"
-	WakeEventGoalStep      = "goal_step"
-	WakeEventGoalCompleted = "goal_completed"
-	WakeEventGoalStalled   = "goal_stalled"
-	WakeEventUnstuck       = "unstuck"
+	WakeEventQuiescent          = "quiescent"
+	WakeEventGoalStep           = "goal_step"
+	WakeEventGoalCompleted      = "goal_completed"
+	WakeEventGoalStalled        = "goal_stalled"
+	WakeEventUnstuck            = "unstuck"
+	WakeEventInterventionNeeded = "intervention_needed"
 )
 
 // WakeHook defines a local supervisor wake subscription evaluated on the same
@@ -42,7 +43,11 @@ func (w WakeHook) matchesEvent(ev string) bool {
 		return true
 	}
 	for _, candidate := range w.Events {
-		if candidate == "*" || strings.EqualFold(strings.TrimSpace(candidate), ev) {
+		c := strings.TrimSpace(candidate)
+		if c == "*" || strings.EqualFold(c, ev) {
+			return true
+		}
+		if strings.EqualFold(ev, WakeEventInterventionNeeded) && strings.EqualFold(c, "supervisor_required") {
 			return true
 		}
 	}
@@ -179,6 +184,8 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 		if msg == "" {
 			msg = fmt.Sprintf("[Sanctuary WakeHook %s] session=%s event=%s goal_state=%s step=%d %s",
 				wh.ID, execID, event, goalStatus, goalStep, detail)
+		} else if (event == WakeEventInterventionNeeded || event == WakeEventUnstuck) && detail != "" && !strings.Contains(msg, detail) {
+			msg = fmt.Sprintf("%s\n[Sanctuary %s] session=%s %s", msg, event, execID, detail)
 		}
 		if wh.TargetExecution != "" {
 			homeDir := ""

@@ -175,15 +175,31 @@ func rulesCmd(args []string) {
 		}
 		json.NewEncoder(os.Stdout).Encode(rules)
 	case "add":
+		var notifySup, matchModal bool
+		var suggestedAct string
 		flags.StringVar(&id, "id", "", "rule ID")
 		flags.StringVar(&harness, "harness", "*", "target harness (codex, claude, agy, kimi, *)")
 		flags.StringVar(&match, "match", "", "regex pattern")
-		flags.StringVar(&action, "action", unstuck.ActionKeys, "action: text|keys|continue")
+		flags.StringVar(&action, "action", unstuck.ActionKeys, "action: text|keys|continue|notify_supervisor")
 		flags.StringVar(&payload, "payload", "", "action payload")
 		flags.Int64Var(&cooldownMs, "cooldown-ms", 5000, "cooldown in milliseconds")
 		flags.IntVar(&maxRetries, "max-retries", 3, "maximum consecutive retries")
+		flags.BoolVar(&notifySup, "notify-supervisor", false, "notify subscribed supervisors on match")
+		flags.BoolVar(&matchModal, "match-when-modal", false, "evaluate when interactive tmux is in a modal dialog")
+		flags.StringVar(&suggestedAct, "suggested-action", "", "suggested supervisor action on intervention_needed")
 		flags.Parse(args[1:])
-		rule := unstuck.Rule{ID: id, Harness: harness, Match: match, Action: action, Payload: payload, CooldownMs: cooldownMs, MaxRetries: maxRetries}
+		rule := unstuck.Rule{
+			ID:               id,
+			Harness:          harness,
+			Match:            match,
+			Action:           action,
+			Payload:          payload,
+			CooldownMs:       cooldownMs,
+			MaxRetries:       maxRetries,
+			NotifySupervisor: notifySup,
+			MatchWhenModal:   matchModal,
+			SuggestedAction:  suggestedAct,
+		}
 		if err := unstuck.AddRule(cfgPath, rule); err != nil {
 			fail(err.Error(), 1)
 		}
@@ -280,7 +296,7 @@ func goalCmd(args []string) {
 
 func hooksCmd(args []string) {
 	if len(args) == 0 {
-		fail("usage: hooks add|list|remove|clear [flags]", 2)
+		fail("usage: hooks add|subscribe-supervisor|list|remove|clear [flags]", 2)
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("hooks "+sub, flag.ExitOnError)
@@ -291,9 +307,13 @@ func hooksCmd(args []string) {
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
-	if sub == "add" {
+	if sub == "add" || sub == "subscribe-supervisor" {
+		defaultEvents := "quiescent,goal_completed,goal_stalled,intervention_needed"
+		if sub == "subscribe-supervisor" {
+			defaultEvents = "intervention_needed,unstuck,goal_stalled"
+		}
 		flags.StringVar(&id, "id", "", "wake hook ID")
-		flags.StringVar(&eventsCSV, "on", "quiescent,goal_completed,goal_stalled", "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck")
+		flags.StringVar(&eventsCSV, "on", defaultEvents, "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck,intervention_needed")
 		flags.StringVar(&targetExec, "notify-execution", "", "supervisor session execution ID to wake")
 		flags.StringVar(&tmuxSess, "tmux", "", "supervisor tmux session to notify")
 		flags.StringVar(&cmdStr, "command", "", "local shell command to run on wake")
@@ -315,7 +335,17 @@ func hooksCmd(args []string) {
 	}
 	req := sessionhost.Request{Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch}
 	switch sub {
-	case "add":
+	case "add", "subscribe-supervisor":
+		if sub == "subscribe-supervisor" && id == "" {
+			sup := targetExec
+			if sup == "" {
+				sup = tmuxSess
+			}
+			if sup == "" {
+				sup = "supervisor"
+			}
+			id = fmt.Sprintf("sup-%s-%s", sup, statusResp.State.Execution)
+		}
 		var evs []string
 		for _, p := range strings.Split(eventsCSV, ",") {
 			if p = strings.TrimSpace(p); p != "" {

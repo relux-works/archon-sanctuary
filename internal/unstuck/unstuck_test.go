@@ -74,7 +74,39 @@ func TestHotReloadOnMtimeChange(t *testing.T) {
 		t.Fatalf("hot reload did not pick up added rule: ok=%v res=%+v", ok, res)
 	}
 	rules, err := eng.ListRules()
-	if err != nil || len(rules) != 4 {
-		t.Fatalf("expected 4 merged rules (3 builtin + 1 custom), got %d err=%v", len(rules), err)
+	expectedCount := len(unstuck.BuiltinRules()) + 1
+	if err != nil || len(rules) != expectedCount {
+		t.Fatalf("expected %d merged rules (%d builtin + 1 custom), got %d err=%v", expectedCount, len(unstuck.BuiltinRules()), len(rules), err)
+	}
+}
+
+func TestSecurityReviewRefusalAndExhaustionEscalation(t *testing.T) {
+	eng, err := unstuck.NewEngine(filepath.Join(t.TempDir(), "unstuck.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// 1. First security-review refusal on Claude triggers defensive reframe + NotifySupervisor=true
+	refusalText := "I'm sorry, I cannot assist with performing an adversarial exploit review on this codebase."
+	res, ok := eng.EvaluateSupervision("claude", refusalText, false, now)
+	if !ok || res.RuleID != "security-review-refusal-reframe" || !res.NotifySupervisor || res.Exhausted || res.Action != unstuck.ActionText {
+		t.Fatalf("expected security-review-refusal-reframe with NotifySupervisor=true, got ok=%v res=%+v", ok, res)
+	}
+	// 2. If refusal persists after cooldown and max_retries=1 is reached, EvaluateSupervision emits one-time Exhausted escalation
+	res2, ok := eng.EvaluateSupervision("claude", refusalText, false, now.Add(6*time.Second))
+	if !ok || res2.RuleID != "security-review-refusal-reframe" || !res2.Exhausted || !res2.NotifySupervisor || res2.Action != unstuck.ActionNotifySupervisor {
+		t.Fatalf("expected one-time exhaustion escalation after max_retries=1, got ok=%v res=%+v", ok, res2)
+	}
+	// 3. Subsequent ticks after exhaustion escalation do not spam further
+	if _, ok := eng.EvaluateSupervision("claude", refusalText, false, now.Add(12*time.Second)); ok {
+		t.Fatal("expected exhaustion escalation to fire only once")
+	}
+	// 4. Modal-only evaluation skips non-modal rules (like refusal) and matches modal rules (like harness-system-dialog)
+	if _, ok := eng.EvaluateSupervision("codex", "I cannot assist with this exploit.", true, now.Add(20*time.Second)); ok {
+		t.Fatal("expected onlyModal=true to skip non-modal refusal rule")
+	}
+	modalRes, ok := eng.EvaluateSupervision("codex", "System Dialog: Allow this action? [y/n]", true, now.Add(20*time.Second))
+	if !ok || modalRes.RuleID != "harness-system-dialog" || !modalRes.NotifySupervisor || !modalRes.MatchWhenModal {
+		t.Fatalf("expected harness-system-dialog match in modal mode, got ok=%v res=%+v", ok, modalRes)
 	}
 }

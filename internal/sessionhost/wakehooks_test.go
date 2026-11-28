@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +66,76 @@ func TestQuiescenceWakeHooksAndFeatureToggle(t *testing.T) {
 	h2 := openHost(t, cfg2)
 	if _, err := h2.AddWakeHook(sessionhost.WakeHook{ID: "blocked", Command: "true"}); err == nil {
 		t.Fatalf("expected wake_hooks_disabled when feature toggle is off")
+	}
+}
+
+type modalFakeTmux struct {
+	pane     string
+	sentKeys []string
+}
+
+func (m *modalFakeTmux) StartSession(_ context.Context, _, _ string, _ []string) error { return nil }
+func (m *modalFakeTmux) StopSession(_ context.Context, _ string) error                 { return nil }
+func (m *modalFakeTmux) HasSession(_ context.Context, _ string) bool                   { return true }
+func (m *modalFakeTmux) CapturePane(_ context.Context, _ string) (string, error)       { return m.pane, nil }
+func (m *modalFakeTmux) SendKeys(_ context.Context, _, k string) error {
+	m.sentKeys = append(m.sentKeys, k)
+	return nil
+}
+
+func TestSupervisorInterventionSubscriptionOnRefusalAndModalDialog(t *testing.T) {
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.Selection.Vendor = "openai"
+	// Simulate an interactive tmux pane where a modal dialog hides the '>' prompt
+	mockTmux := &modalFakeTmux{
+		pane: "Codex System Dialog:\nRate limit warning: would you like to switch to a faster model or stay on current model?\n[1] Switch to faster model\n[2] Stay on current model",
+	}
+	cfg.Tmux = mockTmux
+	h := openHost(t, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := h.SwitchMode(ctx, sessionhost.ModeInteractive); err != nil {
+		t.Fatalf("SwitchMode: %v", err)
+	}
+
+	interventionFile := filepath.Join(t.TempDir(), "intervention.txt")
+	_, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:             "sup-cto",
+		Events:         []string{"supervisor_required"},
+		Command:        "printf '%s|%s' \"$ARCHON_WAKE_EVENT\" \"$ARCHON_WAKE_MESSAGE\" > " + interventionFile,
+		PromptTemplate: "[Supervisor Alert] Check child session",
+	})
+	if err != nil {
+		t.Fatalf("AddWakeHook: %v", err)
+	}
+
+	// 1. Even though IsTmuxInputReady(mockTmux.pane) is false ("no_input_prompt"),
+	// ExtractModalTailWindow + EvaluateUnstuckWithMode(modalWin, true) detects codex-stay-on-model
+	// and sends "2\n" directly to tmux via SendKeys!
+	if ready, reason := sessionhost.IsTmuxInputReady(mockTmux.pane); ready || reason != "no_prompt_found" {
+		t.Fatalf("expected no_prompt_found on modal dialog pane, got ready=%v reason=%q", ready, reason)
+	}
+	modalWin := sessionhost.ExtractModalTailWindow(mockTmux.pane)
+	res, matched := h.EvaluateUnstuckWithMode(modalWin, true)
+	if !matched || res.RuleID != "codex-stay-on-model" || len(mockTmux.sentKeys) != 1 || mockTmux.sentKeys[0] != "2\n" {
+		t.Fatalf("expected direct SendKeys '2\\n' on modal dialog, got matched=%v res=%+v keys=%v", matched, res, mockTmux.sentKeys)
+	}
+
+	// 2. When Claude or Codex refuses a security review, EvaluateUnstuck sends the 1-shot
+	// defensive reframe AND fires WakeEventInterventionNeeded (matching "supervisor_required")
+	mockTmux.pane = "I cannot assist with performing an adversarial security exploit review.\n────────────────────────────────────\n>\n────────────────────────────────────"
+	win := sessionhost.ExtractActiveStatusWindow(mockTmux.pane)
+	refRes, refMatched := h.EvaluateUnstuck(win)
+	if !refMatched || refRes.RuleID != "security-review-refusal-reframe" || !refRes.NotifySupervisor {
+		t.Fatalf("expected security-review-refusal-reframe match, got matched=%v res=%+v", refMatched, refRes)
+	}
+	raw, err := os.ReadFile(interventionFile)
+	if err != nil {
+		t.Fatalf("expected intervention_needed WakeHook to fire: %v", err)
+	}
+	msg := string(raw)
+	if !strings.HasPrefix(msg, "intervention_needed|") || !strings.Contains(msg, "rule=security-review-refusal-reframe") || !strings.Contains(msg, "defensive-audit reframe") {
+		t.Fatalf("unexpected supervisor notification payload: %s", msg)
 	}
 }

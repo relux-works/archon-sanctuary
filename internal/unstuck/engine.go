@@ -1,6 +1,7 @@
 package unstuck
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -45,12 +46,15 @@ func (e *Engine) Test(harness, text string) (MatchResult, bool) {
 				payload = "continue"
 			}
 			return MatchResult{
-				RuleID:      c.rule.ID,
-				Harness:     c.rule.Harness,
-				Action:      c.rule.Action,
-				Payload:     payload,
-				MatchedText: loc,
-				Attempt:     1,
+				RuleID:           c.rule.ID,
+				Harness:          c.rule.Harness,
+				Action:           c.rule.Action,
+				Payload:          payload,
+				MatchedText:      loc,
+				Attempt:          1,
+				NotifySupervisor: c.rule.NotifySupervisor || c.rule.Action == ActionNotifySupervisor,
+				MatchWhenModal:   c.rule.MatchWhenModal,
+				SuggestedAction:  c.rule.SuggestedAction,
 			}, true
 		}
 	}
@@ -59,6 +63,17 @@ func (e *Engine) Test(harness, text string) (MatchResult, bool) {
 
 // Evaluate checks hot-reloaded rules against text and enforces cooldown and max_retries.
 func (e *Engine) Evaluate(harness, text string, now time.Time) (MatchResult, bool) {
+	return e.evaluateInternal(harness, text, false, false, now)
+}
+
+// EvaluateSupervision evaluates rules for live session supervision, supporting modal-only
+// scanning (when IsTmuxInputReady is false due to a system dialog) and one-time supervisor
+// escalation when a rule exhausts max_retries without resolving the matched state.
+func (e *Engine) EvaluateSupervision(harness, text string, onlyModal bool, now time.Time) (MatchResult, bool) {
+	return e.evaluateInternal(harness, text, onlyModal, true, now)
+}
+
+func (e *Engine) evaluateInternal(harness, text string, onlyModal, escalateOnExhaust bool, now time.Time) (MatchResult, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_ = e.reloadLocked(false)
@@ -69,19 +84,42 @@ func (e *Engine) Evaluate(harness, text string, now time.Time) (MatchResult, boo
 		if !harnessMatches(c.rule.Harness, harness) {
 			continue
 		}
+		if onlyModal && !c.rule.MatchWhenModal && c.rule.Action != ActionKeys && c.rule.Action != ActionNotifySupervisor {
+			continue
+		}
 		loc := c.re.FindString(text)
 		if loc == "" {
 			continue
 		}
 		st := e.retries[c.rule.ID]
-		if c.rule.MaxRetries > 0 && st.count >= c.rule.MaxRetries {
-			continue
-		}
 		if c.rule.CooldownMs > 0 && !st.lastFire.IsZero() {
 			cooldown := time.Duration(c.rule.CooldownMs) * time.Millisecond
 			if now.Sub(st.lastFire) < cooldown {
 				continue
 			}
+		}
+		if c.rule.MaxRetries > 0 && st.count >= c.rule.MaxRetries {
+			if escalateOnExhaust && !st.escalated {
+				st.escalated = true
+				st.lastFire = now
+				e.retries[c.rule.ID] = st
+				suggested := c.rule.SuggestedAction
+				if suggested == "" {
+					suggested = fmt.Sprintf("Auto-unstuck rule %q exhausted max_retries (%d) without clearing state; inspect session and intervene.", c.rule.ID, c.rule.MaxRetries)
+				}
+				return MatchResult{
+					RuleID:           c.rule.ID,
+					Harness:          c.rule.Harness,
+					Action:           ActionNotifySupervisor,
+					MatchedText:      loc,
+					Attempt:          st.count,
+					NotifySupervisor: true,
+					Exhausted:        true,
+					MatchWhenModal:   c.rule.MatchWhenModal,
+					SuggestedAction:  suggested,
+				}, true
+			}
+			continue
 		}
 		st.count++
 		st.lastFire = now
@@ -91,12 +129,15 @@ func (e *Engine) Evaluate(harness, text string, now time.Time) (MatchResult, boo
 			payload = "continue"
 		}
 		return MatchResult{
-			RuleID:      c.rule.ID,
-			Harness:     c.rule.Harness,
-			Action:      c.rule.Action,
-			Payload:     payload,
-			MatchedText: loc,
-			Attempt:     st.count,
+			RuleID:           c.rule.ID,
+			Harness:          c.rule.Harness,
+			Action:           c.rule.Action,
+			Payload:          payload,
+			MatchedText:      loc,
+			Attempt:          st.count,
+			NotifySupervisor: c.rule.NotifySupervisor || c.rule.Action == ActionNotifySupervisor,
+			MatchWhenModal:   c.rule.MatchWhenModal,
+			SuggestedAction:  c.rule.SuggestedAction,
 		}, true
 	}
 	return MatchResult{}, false

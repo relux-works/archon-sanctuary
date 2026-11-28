@@ -92,11 +92,17 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 					_, _ = host.FlushInteractiveQueue(ctx)
 					cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 					if pane, err := host.tmuxDriver().CapturePane(cctx, st.TmuxSession); err == nil && pane != "" {
-						if ready, _ := IsTmuxInputReady(pane); ready {
+						if ready, reason := IsTmuxInputReady(pane); ready {
 							win := ExtractActiveStatusWindow(pane)
 							if win != "" && win != lastUnstuckWindow {
 								lastUnstuckWindow = win
 								host.EvaluateUnstuck(win)
+							}
+						} else if reason == "no_prompt_found" || reason == "modal_menu" {
+							modalWin := ExtractModalTailWindow(pane)
+							if modalWin != "" && modalWin != lastUnstuckWindow {
+								lastUnstuckWindow = modalWin
+								host.EvaluateUnstuckWithMode(modalWin, true)
 							}
 						}
 					}

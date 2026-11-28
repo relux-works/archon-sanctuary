@@ -292,6 +292,13 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 // EvaluateUnstuck checks output text against the hot-reloadable unstuck rules
 // and records/dispatches the matching action if triggered.
 func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
+	return h.EvaluateUnstuckWithMode(text, false)
+}
+
+// EvaluateUnstuckWithMode evaluates unstuck rules (optionally restricted to modal-eligible
+// rules when IsTmuxInputReady is false), performs any configured auto-poke, and fires
+// WakeEventUnstuck / WakeEventInterventionNeeded hooks to subscribed supervisors.
+func (h *Host) EvaluateUnstuckWithMode(text string, onlyModal bool) (unstuck.MatchResult, bool) {
 	if h.unstuckEngine == nil || text == "" {
 		return unstuck.MatchResult{}, false
 	}
@@ -301,11 +308,24 @@ func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
 		return unstuck.MatchResult{}, false
 	}
 	harness := h.state.Adapter
+	if h.state.Selection.Vendor != "" {
+		switch strings.ToLower(h.state.Selection.Vendor) {
+		case "anthropic":
+			if harness == "" || harness == "json-fixture" {
+				harness = "claude"
+			}
+		case "openai":
+			if harness == "" || harness == "json-fixture" {
+				harness = "codex"
+			}
+		}
+	}
 	mode := h.state.Mode
 	tmuxSess := h.state.TmuxSession
+	execID := h.state.Execution
 	h.mu.Unlock()
 
-	res, ok := h.unstuckEngine.Evaluate(harness, text, time.Now())
+	res, ok := h.unstuckEngine.EvaluateSupervision(harness, text, onlyModal, time.Now())
 	if !ok {
 		return unstuck.MatchResult{}, false
 	}
@@ -324,13 +344,37 @@ func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
 	}
 	h.mu.Unlock()
 
-	if mode == ModeInteractive && tmuxSess != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), h.cfg.IOTimeout)
-		_, _ = h.EnqueueInteractive(ctx, "unstuck:"+res.RuleID, strings.TrimSuffix(res.Payload, "\n"))
-		cancel()
-	} else if res.Action == unstuck.ActionContinue || res.Action == unstuck.ActionText || res.Action == unstuck.ActionKeys {
-		noticeID := fmt.Sprintf("unstuck-%s-%d-%d", res.RuleID, res.Attempt, time.Now().UnixNano())
-		_, _ = h.enqueueNotice(Notice{ID: noticeID, Prompt: res.Payload}, true)
+	ctx, cancel := context.WithTimeout(context.Background(), h.cfg.IOTimeout)
+	defer cancel()
+
+	if !res.Exhausted && res.Action != unstuck.ActionNotifySupervisor {
+		if mode == ModeInteractive && tmuxSess != "" {
+			if res.Action == unstuck.ActionKeys {
+				// Modal dialogs hide the normal input prompt, so send keys directly to tmux
+				keyPayload := res.Payload
+				if !strings.HasSuffix(keyPayload, "\n") && !strings.HasSuffix(keyPayload, ">") {
+					keyPayload += "\n"
+				}
+				_ = h.tmuxDriver().SendKeys(ctx, tmuxSess, keyPayload)
+			} else {
+				_, _ = h.EnqueueInteractive(ctx, "unstuck:"+res.RuleID, strings.TrimSuffix(res.Payload, "\n"))
+			}
+		} else if res.Action == unstuck.ActionContinue || res.Action == unstuck.ActionText || res.Action == unstuck.ActionKeys {
+			noticeID := fmt.Sprintf("unstuck-%s-%d-%d", res.RuleID, res.Attempt, time.Now().UnixNano())
+			_, _ = h.enqueueNotice(Notice{ID: noticeID, Prompt: res.Payload}, true)
+		}
+	}
+
+	excerpt := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	if len(excerpt) > 360 {
+		excerpt = excerpt[len(excerpt)-360:]
+	}
+	detail := fmt.Sprintf("session=%s tmux=%s rule=%s attempt=%d action=%s exhausted=%v matched=%q suggested_action=%q excerpt=%q",
+		execID, tmuxSess, res.RuleID, res.Attempt, res.Action, res.Exhausted, res.MatchedText, res.SuggestedAction, excerpt)
+	triggerBase := fmt.Sprintf("%s-%d-ex-%v", res.RuleID, res.Attempt, res.Exhausted)
+	h.FireWakeHooks(ctx, WakeEventUnstuck, "unstuck-"+triggerBase, detail)
+	if res.NotifySupervisor || res.Exhausted || res.Action == unstuck.ActionNotifySupervisor {
+		h.FireWakeHooks(ctx, WakeEventInterventionNeeded, "intervention-"+triggerBase, detail)
 	}
 	return res, true
 }

@@ -48,7 +48,22 @@ func IsTmuxInputReady(pane string) (bool, string) {
 	}
 	tail := lines[start:]
 
-	// 1. Check footer/status indicators that show the agent is mid-turn or already has a queued user message.
+	// 1. Check modal menu indicators first (before "esc to cancel" which also appears in modal footers
+	// like "Enter to confirm · Esc to cancel" or "Enter to select · ↑/↓ to navigate · Esc to cancel").
+	for _, raw := range tail {
+		trimmed := strings.TrimSpace(raw)
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "enter to confirm") ||
+			strings.Contains(lower, "enter to select") ||
+			strings.Contains(lower, "↑/↓ to navigate") ||
+			strings.Contains(lower, "enter continue · esc skip") ||
+			strings.Contains(lower, "safeguards flagged this session") ||
+			strings.Contains(lower, "☐ model switch") {
+			return false, "modal_menu"
+		}
+	}
+
+	// 2. Check footer/status indicators that show the agent is mid-turn or already has a queued user message.
 	for _, raw := range tail {
 		trimmed := strings.TrimSpace(raw)
 		lower := strings.ToLower(trimmed)
@@ -63,12 +78,18 @@ func IsTmuxInputReady(pane string) (bool, string) {
 		}
 	}
 
-	// 2. Locate the last prompt line starting with ">" or "❯".
+	// 3. Locate the last prompt line starting with ">", "❯", or "›" (Codex TUI).
 	promptIdx := -1
+	isCodexPrompt := false
 	for i := len(tail) - 1; i >= 0; i-- {
 		trimmed := strings.TrimSpace(tail[i])
 		if strings.HasPrefix(trimmed, ">") || strings.HasPrefix(trimmed, "❯") {
 			promptIdx = i
+			break
+		}
+		if strings.HasPrefix(trimmed, "›") {
+			promptIdx = i
+			isCodexPrompt = true
 			break
 		}
 	}
@@ -82,16 +103,30 @@ func IsTmuxInputReady(pane string) (bool, string) {
 		afterPrompt = strings.TrimSpace(strings.TrimPrefix(promptLine, ">"))
 	} else if strings.HasPrefix(promptLine, "❯") {
 		afterPrompt = strings.TrimSpace(strings.TrimPrefix(promptLine, "❯"))
+		if isClaudePlaceholder(afterPrompt) {
+			afterPrompt = ""
+		}
+	} else if strings.HasPrefix(promptLine, "›") {
+		afterPrompt = strings.TrimSpace(strings.TrimPrefix(promptLine, "›"))
+		if isCodexPlaceholder(afterPrompt) {
+			afterPrompt = ""
+		}
+	}
+	if isModalCursorOption(afterPrompt) {
+		return false, "modal_menu"
 	}
 	if afterPrompt != "" {
 		return false, "user_typing"
 	}
 
-	// 3. Check if there are multi-line continuation lines inside the input box
-	// before the bottom horizontal border ("───").
+	// 4. Check if there are multi-line continuation lines inside the input box
+	// before the bottom horizontal border ("───") or Codex footer status lines.
 	for i := promptIdx + 1; i < len(tail); i++ {
 		t := strings.TrimSpace(tail[i])
 		if strings.HasPrefix(t, "───") || strings.HasPrefix(t, "---") {
+			break
+		}
+		if isCodexPrompt && (t == "" || isCodexFooterLine(t)) {
 			break
 		}
 		if t != "" {
@@ -101,15 +136,52 @@ func IsTmuxInputReady(pane string) (bool, string) {
 	return true, "input_empty"
 }
 
-// ExtractActiveStatusWindow returns only the last 2 non-empty lines immediately
-// above the interactive input box border ("───") so EvaluateUnstuck never
-// triggers on historical chat scrollback mentioning error strings in prose.
+func isClaudePlaceholder(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return strings.HasPrefix(trimmed, "Try \"") && strings.HasSuffix(trimmed, "\"")
+}
+
+func isModalCursorOption(afterPrompt string) bool {
+	s := strings.TrimSpace(afterPrompt)
+	if s == "No, exit" || s == "Yes, I trust this folder" {
+		return true
+	}
+	return strings.HasPrefix(s, "1. ") || strings.HasPrefix(s, "2. ") || strings.HasPrefix(s, "3. ") || strings.HasPrefix(s, "4. ")
+}
+
+func isCodexPlaceholder(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "ask codex to do anything", "explain this codebase", "summarize recent commits", "find and fix a bug":
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "write tests for ")
+}
+
+func isCodexFooterLine(s string) bool {
+	return strings.Contains(s, "· Ready ·") ||
+		strings.Contains(s, "· Starting ·") ||
+		strings.Contains(s, "for shortcuts") ||
+		strings.Contains(s, "← for agents") ||
+		strings.Contains(s, "Context ") && strings.Contains(s, "% left")
+}
+
+func stripRightSidebar(line string) string {
+	if idx := strings.Index(line, "   │"); idx >= 0 {
+		return strings.TrimSpace(line[:idx])
+	}
+	return strings.TrimSpace(line)
+}
+
+// ExtractActiveStatusWindow returns the last non-empty status/response lines immediately
+// above the interactive input box border ("───" or "›") so EvaluateUnstuck detects
+// live errors and model refusals across Antigravity (agy), Claude Code (⏺), and Codex (•)
+// without triggering on historical markdown code blocks in scrollback.
 func ExtractActiveStatusWindow(pane string) string {
 	lines := strings.Split(strings.ReplaceAll(pane, "\r\n", "\n"), "\n")
 	promptIdx := -1
 	for i := len(lines) - 1; i >= 0; i-- {
-		t := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(t, ">") || strings.HasPrefix(t, "❯") {
+		t := stripRightSidebar(lines[i])
+		if strings.HasPrefix(t, ">") || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") {
 			promptIdx = i
 			break
 		}
@@ -119,19 +191,37 @@ func ExtractActiveStatusWindow(pane string) string {
 	}
 	cutoff := promptIdx
 	if cutoff > 0 {
-		prev := strings.TrimSpace(lines[cutoff-1])
+		prev := stripRightSidebar(lines[cutoff-1])
 		if strings.HasPrefix(prev, "───") || strings.HasPrefix(prev, "---") {
 			cutoff--
 		}
 	}
 	var window []string
-	for i := cutoff - 1; i >= 0 && len(window) < 2; i-- {
-		t := strings.TrimSpace(lines[i])
+	for i := cutoff - 1; i >= 0 && len(window) < 6; i-- {
+		t := stripRightSidebar(lines[i])
 		if t == "" {
 			continue
 		}
-		// Skip markdown bullet/numbered/quote lines from agent chat prose
-		if strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") || strings.HasPrefix(t, "1.") || strings.HasPrefix(t, "2.") || strings.HasPrefix(t, "3.") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "#") || strings.HasPrefix(t, ">") || strings.Contains(t, "`") {
+		// Normalize Claude "⏺ " and Codex "• " top-level response prefixes before markdown filtering
+		cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "⏺"), "•"))
+		// Skip markdown bullet/numbered/quote lines or backtick code references from agent chat prose
+		if strings.HasPrefix(cleaned, "- ") || strings.HasPrefix(cleaned, "* ") || strings.HasPrefix(cleaned, "1.") || strings.HasPrefix(cleaned, "2.") || strings.HasPrefix(cleaned, "3.") || strings.HasPrefix(cleaned, "|") || strings.HasPrefix(cleaned, "#") || strings.HasPrefix(cleaned, ">") || strings.Contains(cleaned, "`") {
+			continue
+		}
+		window = append([]string{t}, window...)
+	}
+	return strings.Join(window, "\n")
+}
+
+// ExtractModalTailWindow returns the last 16 non-empty lines of a tmux pane when
+// the standard input prompt (`>` / `❯` / `›`) is absent or replaced by an interactive
+// harness system modal/dialog (e.g., Codex model-switch/update, Claude safeguard/trust menu).
+func ExtractModalTailWindow(pane string) string {
+	lines := strings.Split(strings.ReplaceAll(pane, "\r\n", "\n"), "\n")
+	var window []string
+	for i := len(lines) - 1; i >= 0 && len(window) < 16; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t == "" {
 			continue
 		}
 		window = append([]string{t}, window...)

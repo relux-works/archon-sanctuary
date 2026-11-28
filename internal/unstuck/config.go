@@ -174,6 +174,24 @@ func parseTOML(src string) ([]Rule, error) {
 				return nil, err
 			}
 			cur.MaxRetries = n
+		case "notify_supervisor":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return nil, err
+			}
+			cur.NotifySupervisor = b
+		case "match_when_modal":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return nil, err
+			}
+			cur.MatchWhenModal = b
+		case "suggested_action":
+			s, err := unquoteTOML(val)
+			if err != nil {
+				return nil, err
+			}
+			cur.SuggestedAction = s
 		}
 	}
 	if cur != nil {
@@ -206,6 +224,15 @@ func formatTOML(rules []Rule) []byte {
 		fmt.Fprintf(&b, "payload = %s\n", strconv.Quote(r.Payload))
 		fmt.Fprintf(&b, "cooldown_ms = %d\n", r.CooldownMs)
 		fmt.Fprintf(&b, "max_retries = %d\n", r.MaxRetries)
+		if r.NotifySupervisor {
+			b.WriteString("notify_supervisor = true\n")
+		}
+		if r.MatchWhenModal {
+			b.WriteString("match_when_modal = true\n")
+		}
+		if r.SuggestedAction != "" {
+			fmt.Fprintf(&b, "suggested_action = %s\n", strconv.Quote(r.SuggestedAction))
+		}
 	}
 	return []byte(b.String())
 }
