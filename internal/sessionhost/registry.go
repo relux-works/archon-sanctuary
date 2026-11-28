@@ -166,13 +166,26 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 			goalState = st.Goal.State
 			goalObj = st.Goal.Spec.Objective
 		}
+		frozen := st.Frozen
+		freezeReason := st.FreezeReason
+		fence := st.Fence
+		if !frozen {
+			if raw, err := os.ReadFile(filepath.Join(paths.StateDir, "frozen-fallback.json")); err == nil {
+				var fb FallbackFreezeRecord
+				if json.Unmarshal(raw, &fb) == nil {
+					frozen = true
+					freezeReason = fb.Reason
+					fence = "held"
+				}
+			}
+		}
 		out = append(out, SessionSummary{
 			Execution:     st.Execution,
 			Adapter:       st.Adapter,
 			Mode:          mode,
 			TmuxSession:   st.TmuxSession,
 			InputState:    st.InputState,
-			Fence:         st.Fence,
+			Fence:         fence,
 			Epoch:         st.Epoch,
 			BgChildren:    bgCount,
 			GoalStatus:    goalState,
@@ -182,8 +195,8 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 			HostAlive:     hostAlive,
 			RunnerPID:     runnerPID,
 			UnstuckCount:  len(st.UnstuckEvents),
-			Frozen:        st.Frozen,
-			FreezeReason:  st.FreezeReason,
+			Frozen:        frozen,
+			FreezeReason:  freezeReason,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Execution < out[j].Execution })

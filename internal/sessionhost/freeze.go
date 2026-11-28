@@ -290,3 +290,110 @@ func UnfreezeStandaloneTmuxAgents(homeDir string) ([]StandaloneTmuxFreezeRecord,
 	_ = os.Remove(ledgerPath)
 	return records, nil
 }
+
+type FallbackFreezeRecord struct {
+	Execution string `json:"execution"`
+	Reason    string `json:"reason"`
+	FrozenAt  string `json:"frozen_at"`
+	PIDs      []int  `json:"pids"`
+}
+
+func FallbackFreezeSession(ctx context.Context, homeDir, sock string, state State, reason string) (FallbackFreezeRecord, error) {
+	if homeDir == "" {
+		homeDir = DefaultHomeDir()
+	}
+	if reason == "" {
+		reason = "operator_vpn_switch"
+	}
+	execID := state.Execution
+	if sock != "" && execID != "" {
+		_, _ = Call(ctx, sock, Request{Op: "hold", Execution: execID, Epoch: state.Epoch})
+	}
+	selfPID := os.Getpid()
+	var targets []int
+	addTarget := func(p int) {
+		if p > 1 && p != selfPID && !slices.Contains(targets, p) {
+			targets = append(targets, p)
+		}
+	}
+	if state.RunnerPID > 0 {
+		addTarget(state.RunnerPID)
+		for _, p := range goal.ListDescendantPIDs(state.RunnerPID) {
+			addTarget(p)
+		}
+	}
+	if state.TmuxSession != "" {
+		if panePID := resolveTmuxPanePID(ctx, state.TmuxSession); panePID > 0 {
+			for _, p := range goal.ListDescendantPIDs(panePID) {
+				addTarget(p)
+			}
+		}
+	}
+	if execID != "" {
+		for _, hp := range findHostDaemonPIDs(ctx, execID) {
+			addTarget(hp)
+		}
+	}
+	var frozen []int
+	for _, p := range targets {
+		if syscall.Kill(p, syscall.SIGSTOP) == nil {
+			frozen = append(frozen, p)
+		}
+	}
+	rec := FallbackFreezeRecord{
+		Execution: execID,
+		Reason:    reason,
+		FrozenAt:  time.Now().UTC().Format(time.RFC3339),
+		PIDs:      frozen,
+	}
+	if execID != "" {
+		sessDir := filepath.Join(homeDir, "sessions", execID)
+		_ = os.MkdirAll(sessDir, 0700)
+		raw, _ := json.MarshalIndent(rec, "", "  ")
+		_ = os.WriteFile(filepath.Join(sessDir, "frozen-fallback.json"), raw, 0600)
+	}
+	return rec, nil
+}
+
+func FallbackUnfreezeSession(ctx context.Context, homeDir, sock, execID string) ([]int, bool) {
+	if homeDir == "" {
+		homeDir = DefaultHomeDir()
+	}
+	fbPath := filepath.Join(homeDir, "sessions", execID, "frozen-fallback.json")
+	raw, err := os.ReadFile(fbPath)
+	if err != nil {
+		return nil, false
+	}
+	var rec FallbackFreezeRecord
+	_ = json.Unmarshal(raw, &rec)
+	var resumed []int
+	for _, p := range rec.PIDs {
+		if p > 1 && syscall.Kill(p, syscall.SIGCONT) == nil {
+			resumed = append(resumed, p)
+		}
+	}
+	_ = os.Remove(fbPath)
+	if sock != "" {
+		if stResp, err := Call(ctx, sock, Request{Op: "status"}); err == nil && stResp.Code == "ok" {
+			_, _ = Call(ctx, sock, Request{Op: "release", Execution: stResp.State.Execution, Epoch: stResp.State.Epoch})
+		}
+	}
+	return resumed, true
+}
+
+func findHostDaemonPIDs(ctx context.Context, execID string) []int {
+	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "pgrep", "-f", "execution[= ]+"+execID+"(\\s|$)").Output()
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if p, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && p > 1 {
+			pids = append(pids, p)
+		}
+	}
+	return pids
+}
+

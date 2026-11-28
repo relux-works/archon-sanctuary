@@ -648,6 +648,18 @@ func freezeCmd(args []string, doFreeze bool) {
 		if targetExec != "" {
 			sock = resolveSocket(homeDir, targetExec, "")
 		}
+		if !doFreeze && targetExec != "" {
+			if resumed, ok := sessionhost.FallbackUnfreezeSession(ctx, homeDir, sock, targetExec); ok {
+				results = append(results, map[string]any{
+					"execution":     targetExec,
+					"code":          "ok",
+					"frozen":        false,
+					"freeze_reason": "",
+					"frozen_pids":   resumed,
+				})
+				continue
+			}
+		}
 		statusResp, err := sessionhost.Call(ctx, sock, sessionhost.Request{Op: "status"})
 		if err != nil {
 			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
@@ -660,6 +672,17 @@ func freezeCmd(args []string, doFreeze bool) {
 			Reason:    reason,
 		}
 		resp, err := sessionhost.Call(ctx, sock, req)
+		if (err != nil || resp.Code != "ok") && doFreeze {
+			rec, _ := sessionhost.FallbackFreezeSession(ctx, homeDir, sock, statusResp.State, reason)
+			results = append(results, map[string]any{
+				"execution":     statusResp.State.Execution,
+				"code":          "ok",
+				"frozen":        true,
+				"freeze_reason": rec.Reason,
+				"frozen_pids":   rec.PIDs,
+			})
+			continue
+		}
 		if err != nil {
 			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
 			continue

@@ -199,6 +199,38 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 			cancel()
 		}
 		if wh.TmuxSession != "" {
+			homeDir := DefaultHomeDir()
+			if h.cfg.StateDir != "" {
+				homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
+			}
+			if _, err := os.Stat(filepath.Join(homeDir, "frozen-tmux.json")); err == nil {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(homeDir, "sessions", wh.TmuxSession, "frozen-fallback.json")); err == nil {
+				continue
+			}
+			if wh.TargetExecution == "" {
+				targetPaths := ResolveSessionPaths(homeDir, wh.TmuxSession, "", "", "")
+				cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
+				if err == nil && stResp.Code == "ok" {
+					if stResp.State.Frozen {
+						cancel()
+						continue
+					}
+					noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
+					if enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
+						Op:        "enqueue",
+						Execution: stResp.State.Execution,
+						Epoch:     stResp.State.Epoch,
+						Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
+					}); enqErr == nil && enqResp.Code == "ok" {
+						cancel()
+						continue
+					}
+				}
+				cancel()
+			}
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = h.tmuxDriver().SendKeys(cctx, wh.TmuxSession, msg)
 			cancel()
