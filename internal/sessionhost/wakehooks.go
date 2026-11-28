@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -180,7 +181,11 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 				wh.ID, execID, event, goalStatus, goalStep, detail)
 		}
 		if wh.TargetExecution != "" {
-			targetPaths := ResolveSessionPaths("", wh.TargetExecution, "", "", "")
+			homeDir := ""
+			if h.cfg.StateDir != "" {
+				homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
+			}
+			targetPaths := ResolveSessionPaths(homeDir, wh.TargetExecution, "", "", "")
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			if stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"}); err == nil && stResp.Code == "ok" {
 				noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())

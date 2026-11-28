@@ -751,11 +751,21 @@ func (h *Host) deliverNext() bool {
 		response, callErr := h.client.Call(ctx, runner.Request{Op: "write", Execution: h.cfg.Execution, Epoch: epoch, Sequence: record.Sequence, Data: data})
 		if callErr == nil && response.Code == "written" {
 			var output []byte
+			emptyPolls := 0
 			for ctx.Err() == nil {
 				read, readErr := h.client.Call(ctx, runner.Request{Op: "read", Execution: h.cfg.Execution, Epoch: epoch, Offset: len(output)})
-				if readErr != nil || read.Code != "ok" || len(read.Data) == 0 {
+				if readErr != nil || read.Code != "ok" {
 					break
 				}
+				if len(read.Data) == 0 {
+					if emptyPolls < 5 {
+						emptyPolls++
+						time.Sleep(5 * time.Millisecond)
+						continue
+					}
+					break
+				}
+				emptyPolls = 0
 				output = append(output, read.Data...)
 				applied, err = h.cfg.Adapter.Applied(output, record.Notice.toAdapter(), h.cfg.Selection)
 				if applied || err != nil {
