@@ -187,6 +187,10 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 		h.mu.Unlock()
 		return false, goal.Status{}, errors.New("host_unavailable")
 	}
+	if h.state.Frozen {
+		h.mu.Unlock()
+		return false, h.goalCtrl.Snapshot(), nil
+	}
 	idle := h.state.InputState == InputIdle && h.state.Fence == "open" && !h.state.StopRequested && !h.state.SecurityStopped
 	for _, r := range h.state.Records {
 		if r.State == "queued" || r.State == "unknown" {
@@ -281,7 +285,7 @@ func (h *Host) EvaluateUnstuck(text string) (unstuck.MatchResult, bool) {
 		return unstuck.MatchResult{}, false
 	}
 	h.mu.Lock()
-	if h.state.Features != nil && !h.state.Features.AutoUnstuck {
+	if h.state.Frozen || (h.state.Features != nil && !h.state.Features.AutoUnstuck) {
 		h.mu.Unlock()
 		return unstuck.MatchResult{}, false
 	}

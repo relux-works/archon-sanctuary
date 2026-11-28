@@ -46,7 +46,14 @@ func RenderGuide(st State) string {
 	fmt.Fprintf(&b, "- **Auto-Unstuck**: `%v` (events triggered: %d)\n", feat.AutoUnstuck, len(st.UnstuckEvents))
 	fmt.Fprintf(&b, "- **WakeHooks**: `%v` (registered: %d)\n", feat.WakeHooks, len(st.WakeHooks))
 	fmt.Fprintf(&b, "- **Reminders**: `%v` (active: %d) | **ModelSwitch**: `%v` | **Pending Interactive Queue**: `%d`\n", feat.Reminders, len(st.Reminders), feat.ModelSwitch, len(st.PendingInteractive))
-	fmt.Fprintf(&b, "- **Input State**: `%s` | **Background Children**: `%d`\n\n", st.InputState, st.BackgroundWork)
+	fmt.Fprintf(&b, "- **Input State**: `%s` | **Background Children**: `%d` | **Frozen**: `%v`\n\n", st.InputState, st.BackgroundWork, st.Frozen)
+
+	b.WriteString("## Fleet Freeze & Unfreeze (`SIGSTOP`/`SIGCONT` + Queue Hold for Safe VPN Switching)\n\n")
+	b.WriteString("- Freeze all supervised sessions (and standalone tmux agent panes) except CTO before switching VPNs so zero API requests, WakeHooks, or reminders fire:\n")
+	b.WriteString("  - `archon-sanctuary freeze --all --except cto --reason \"vpn_switch\"`\n")
+	b.WriteString("  - `archon-sanctuary freeze --all` (or `--execution <id>`)\n")
+	b.WriteString("- Resume all frozen sessions and flush queued WakeHooks/reminders after VPN switch completes:\n")
+	b.WriteString("  - `archon-sanctuary unfreeze --all` (or `--execution <id>`)\n\n")
 
 	if feat.Reminders {
 		b.WriteString("## Self-Reminders & Input-Safe Interactive Delivery (`ENABLED`)\n\n")

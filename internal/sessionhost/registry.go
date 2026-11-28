@@ -39,6 +39,8 @@ type SessionSummary struct {
 	HostAlive      bool       `json:"host_alive"`
 	RunnerPID      int        `json:"runner_pid,omitempty"`
 	UnstuckCount   int        `json:"unstuck_count"`
+	Frozen         bool       `json:"frozen,omitempty"`
+	FreezeReason   string     `json:"freeze_reason,omitempty"`
 }
 
 func DefaultHomeDir() string {
@@ -180,6 +182,8 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 			HostAlive:     hostAlive,
 			RunnerPID:     runnerPID,
 			UnstuckCount:  len(st.UnstuckEvents),
+			Frozen:        st.Frozen,
+			FreezeReason:  st.FreezeReason,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Execution < out[j].Execution })

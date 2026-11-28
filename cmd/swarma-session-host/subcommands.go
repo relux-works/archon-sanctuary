@@ -578,3 +578,115 @@ func modelCmd(args []string) {
 		os.Exit(1)
 	}
 }
+
+func freezeCmd(args []string, doFreeze bool) {
+	opName := "unfreeze"
+	opCode := sessionhost.UnfreezeOp
+	if doFreeze {
+		opName = "freeze"
+		opCode = sessionhost.FreezeOp
+	}
+	flags := flag.NewFlagSet(opName, flag.ExitOnError)
+	var homeDir, execution, socket, exceptCSV, reason string
+	var all, includeTmux bool
+	var timeout time.Duration
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", "", "execution identifier (or comma-separated list)")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.BoolVar(&all, "all", false, "freeze/unfreeze all supervised sessions")
+	flags.StringVar(&exceptCSV, "except", "", "comma-separated executions/tmux sessions to exclude when --all is set (e.g. cto)")
+	flags.StringVar(&reason, "reason", "operator_vpn_switch", "freeze reason recorded in session state")
+	flags.BoolVar(&includeTmux, "include-tmux", true, "also SIGSTOP/SIGCONT standalone agent panes in tmux when --all is used")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
+	flags.Parse(args)
+
+	exclude := make(map[string]bool)
+	for _, item := range strings.Split(exceptCSV, ",") {
+		if t := strings.TrimSpace(item); t != "" {
+			exclude[t] = true
+		}
+	}
+
+	var targets []string
+	if all {
+		sessions, err := sessionhost.ListSessions(homeDir)
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		for _, s := range sessions {
+			if exclude[s.Execution] {
+				if s.TmuxSession != "" {
+					exclude[s.TmuxSession] = true
+				}
+				continue
+			}
+			if s.HostAlive {
+				targets = append(targets, s.Execution)
+			}
+			if s.TmuxSession != "" {
+				exclude[s.TmuxSession] = true
+			}
+		}
+	} else if execution != "" {
+		for _, item := range strings.Split(execution, ",") {
+			if t := strings.TrimSpace(item); t != "" && !exclude[t] {
+				targets = append(targets, t)
+			}
+		}
+	} else if socket != "" {
+		targets = []string{""}
+	} else {
+		fail("usage: archon-sanctuary "+opName+" --all [--except cto] | --execution <id>", 2)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var results []map[string]any
+	for _, targetExec := range targets {
+		sock := socket
+		if targetExec != "" {
+			sock = resolveSocket(homeDir, targetExec, "")
+		}
+		statusResp, err := sessionhost.Call(ctx, sock, sessionhost.Request{Op: "status"})
+		if err != nil {
+			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
+			continue
+		}
+		req := sessionhost.Request{
+			Op:        opCode,
+			Execution: statusResp.State.Execution,
+			Epoch:     statusResp.State.Epoch,
+			Reason:    reason,
+		}
+		resp, err := sessionhost.Call(ctx, sock, req)
+		if err != nil {
+			results = append(results, map[string]any{"execution": targetExec, "code": err.Error()})
+			continue
+		}
+		results = append(results, map[string]any{
+			"execution":     resp.State.Execution,
+			"code":          resp.Code,
+			"frozen":        resp.State.Frozen,
+			"freeze_reason": resp.State.FreezeReason,
+			"frozen_pids":   resp.State.FrozenPIDs,
+		})
+	}
+
+	var tmuxRecords []sessionhost.StandaloneTmuxFreezeRecord
+	if all && includeTmux {
+		if doFreeze {
+			tmuxRecords, _ = sessionhost.FreezeStandaloneTmuxAgents(ctx, homeDir, exclude, reason)
+		} else {
+			tmuxRecords, _ = sessionhost.UnfreezeStandaloneTmuxAgents(homeDir)
+		}
+	}
+
+	out := map[string]any{
+		"code":            "ok",
+		"operation":       opName,
+		"sessions":        results,
+		"standalone_tmux": tmuxRecords,
+	}
+	json.NewEncoder(os.Stdout).Encode(out)
+}

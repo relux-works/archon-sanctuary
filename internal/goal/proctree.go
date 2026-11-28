@@ -15,18 +15,18 @@ import (
 	"time"
 )
 
-// CountDescendantProcesses returns the number of live (non-zombie) descendant
-// processes rooted under rootPID. If rootPID <= 0, it returns 0.
-func CountDescendantProcesses(rootPID int) int {
+// ListDescendantPIDs returns all live (non-zombie) descendant PIDs rooted under
+// rootPID (excluding rootPID itself). If rootPID <= 0, it returns nil.
+func ListDescendantPIDs(rootPID int) []int {
 	if rootPID <= 0 {
-		return 0
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,stat=")
 	out, err := cmd.Output()
 	if err != nil {
-		return 0
+		return nil
 	}
 	childrenMap := make(map[int][]int)
 	for _, line := range strings.Split(string(out), "\n") {
@@ -45,7 +45,7 @@ func CountDescendantProcesses(rootPID int) int {
 		}
 		childrenMap[ppid] = append(childrenMap[ppid], pid)
 	}
-	count := 0
+	var descendants []int
 	queue := append([]int(nil), childrenMap[rootPID]...)
 	visited := map[int]bool{rootPID: true}
 	for len(queue) > 0 {
@@ -55,10 +55,16 @@ func CountDescendantProcesses(rootPID int) int {
 			continue
 		}
 		visited[curr] = true
-		count++
+		descendants = append(descendants, curr)
 		queue = append(queue, childrenMap[curr]...)
 	}
-	return count
+	return descendants
+}
+
+// CountDescendantProcesses returns the number of live (non-zombie) descendant
+// processes rooted under rootPID. If rootPID <= 0, it returns 0.
+func CountDescendantProcesses(rootPID int) int {
+	return len(ListDescendantPIDs(rootPID))
 }
 
 // EvalPredicate evaluates the zero-token external completion condition.

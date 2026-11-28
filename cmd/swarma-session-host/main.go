@@ -28,7 +28,7 @@ func fail(code string, exit int) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: archon-sanctuary start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|hooks|switch-mode|attach [flags]", 2)
+		fail("usage: archon-sanctuary start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
 	case "start":
@@ -59,6 +59,10 @@ func main() {
 		remindersCmd(os.Args[2:])
 	case "model":
 		modelCmd(os.Args[2:])
+	case "freeze":
+		freezeCmd(os.Args[2:], true)
+	case "unfreeze":
+		freezeCmd(os.Args[2:], false)
 	case "switch-mode":
 		switchModeCmd(os.Args[2:])
 	case "attach":

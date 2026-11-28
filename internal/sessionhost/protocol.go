@@ -57,6 +57,7 @@ func cloneState(s State) State {
 	}
 	s.Reminders = slices.Clone(s.Reminders)
 	s.PendingInteractive = slices.Clone(s.PendingInteractive)
+	s.FrozenPIDs = slices.Clone(s.FrozenPIDs)
 	if s.SavedSelection != nil {
 		sel := *s.SavedSelection
 		s.SavedSelection = &sel

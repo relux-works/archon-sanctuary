@@ -1,0 +1,282 @@
+package sessionhost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/archon-sanctuary/internal/runner"
+)
+
+const (
+	FreezeOp   ControlOperation = "freeze"
+	UnfreezeOp ControlOperation = "unfreeze"
+)
+
+// Freeze atomically suspends the supervised session:
+//  1. Marks State.Frozen = true (with FrozenAt and FreezeReason) and holds the delivery fence,
+//     preventing GoalChain ticks, WakeHooks, Reminders, Auto-Unstuck, and queue flushing.
+//  2. Discovers the runner PID and all live descendant PIDs in its process tree and sends SIGSTOP
+//     so in-flight network/API requests and background tools pause immediately at the OS level.
+func (h *Host) Freeze(ctx context.Context, reason string) ([]int, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "operator_freeze"
+	}
+	h.mu.Lock()
+	if h.ctx.Err() != nil || h.err != nil {
+		h.mu.Unlock()
+		return nil, errors.New("host_unavailable")
+	}
+	pid := h.runnerPID
+	if pid == 0 {
+		pid = h.state.RunnerPID
+	}
+	execID := h.state.Execution
+	rSock := h.cfg.Socket
+	tmuxSess := h.state.TmuxSession
+	h.mu.Unlock()
+
+	if pid == 0 && rSock != "" {
+		if rc, derr := runner.Dial(ctx, rSock); derr == nil {
+			if rstat, rerr := rc.Call(ctx, runner.Request{Op: "status", Execution: execID}); rerr == nil && rstat.PID > 0 {
+				pid = rstat.PID
+				h.SetRunnerPID(pid)
+			}
+			_ = rc.Close()
+		}
+	}
+	if pid == 0 && tmuxSess != "" {
+		pid = resolveTmuxPanePID(ctx, tmuxSess)
+		if pid > 0 {
+			h.SetRunnerPID(pid)
+		}
+	}
+
+	selfPID := os.Getpid()
+	var frozenPIDs []int
+	if pid > 0 {
+		targets := append([]int{pid}, goal.ListDescendantPIDs(pid)...)
+		for _, targetPID := range targets {
+			if targetPID <= 1 || targetPID == selfPID {
+				continue
+			}
+			if err := syscall.Kill(targetPID, syscall.SIGSTOP); err == nil {
+				frozenPIDs = append(frozenPIDs, targetPID)
+			}
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx.Err() != nil || h.err != nil {
+		return frozenPIDs, errors.New("host_unavailable")
+	}
+	next := cloneState(h.state)
+	if !next.Frozen {
+		next.PreFreezeFence = next.Fence
+	}
+	next.Frozen = true
+	next.FrozenAt = time.Now().UTC().Format(time.RFC3339)
+	next.FreezeReason = reason
+	if next.Fence == "open" {
+		next.Fence = "held"
+	}
+	for _, p := range frozenPIDs {
+		if !slices.Contains(next.FrozenPIDs, p) {
+			next.FrozenPIDs = append(next.FrozenPIDs, p)
+		}
+	}
+	if err := h.persistLocked(next); err != nil {
+		return frozenPIDs, err
+	}
+	return slices.Clone(h.state.FrozenPIDs), nil
+}
+
+// Unfreeze resumes a frozen session:
+//  1. Sends SIGCONT to all recorded FrozenPIDs and current descendant processes of the runner.
+//  2. Clears State.Frozen, restores the pre-freeze delivery fence, and flushes pending interactive/headless queues.
+func (h *Host) Unfreeze(ctx context.Context) ([]int, error) {
+	h.mu.Lock()
+	if h.ctx.Err() != nil || h.err != nil {
+		h.mu.Unlock()
+		return nil, errors.New("host_unavailable")
+	}
+	pid := h.runnerPID
+	if pid == 0 {
+		pid = h.state.RunnerPID
+	}
+	recorded := slices.Clone(h.state.FrozenPIDs)
+	preFence := h.state.PreFreezeFence
+	mode := h.state.Mode
+	tmuxSess := h.state.TmuxSession
+	h.mu.Unlock()
+
+	selfPID := os.Getpid()
+	targets := slices.Clone(recorded)
+	if pid > 0 {
+		for _, p := range append([]int{pid}, goal.ListDescendantPIDs(pid)...) {
+			if !slices.Contains(targets, p) {
+				targets = append(targets, p)
+			}
+		}
+	}
+	var resumed []int
+	for _, targetPID := range targets {
+		if targetPID <= 1 || targetPID == selfPID {
+			continue
+		}
+		if err := syscall.Kill(targetPID, syscall.SIGCONT); err == nil {
+			resumed = append(resumed, targetPID)
+		}
+	}
+
+	h.mu.Lock()
+	if h.ctx.Err() != nil || h.err != nil {
+		h.mu.Unlock()
+		return resumed, errors.New("host_unavailable")
+	}
+	next := cloneState(h.state)
+	next.Frozen = false
+	next.FrozenAt = ""
+	next.FreezeReason = ""
+	next.FrozenPIDs = nil
+	if preFence != "" {
+		next.Fence = preFence
+	} else if next.Fence == "held" {
+		next.Fence = "open"
+	}
+	next.PreFreezeFence = ""
+	if err := h.persistLocked(next); err != nil {
+		h.mu.Unlock()
+		return resumed, err
+	}
+	h.mu.Unlock()
+
+	h.wake()
+	if mode == ModeInteractive && tmuxSess != "" {
+		_, _ = h.FlushInteractiveQueue(ctx)
+	}
+	return resumed, nil
+}
+
+func resolveTmuxPanePID(ctx context.Context, tmuxSession string) int {
+	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "tmux", "list-panes", "-t", tmuxSession, "-F", "#{pane_pid}").Output()
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if pid, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
+type StandaloneTmuxFreezeRecord struct {
+	Session   string `json:"session"`
+	PanePID   int    `json:"pane_pid"`
+	PIDs      []int  `json:"pids"`
+	FrozenAt  string `json:"frozen_at"`
+	Reason    string `json:"reason"`
+}
+
+// FreezeStandaloneTmuxAgents discovers unmanaged tmux panes running agent harnesses
+// (codex, claude, agy) outside of excluded session names, sends SIGSTOP to their
+// descendant agent trees, and persists the frozen PID ledger in <homeDir>/frozen-tmux.json.
+func FreezeStandaloneTmuxAgents(ctx context.Context, homeDir string, exclude map[string]bool, reason string) ([]StandaloneTmuxFreezeRecord, error) {
+	if homeDir == "" {
+		homeDir = DefaultHomeDir()
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "tmux", "list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}").Output()
+	if err != nil {
+		return nil, nil
+	}
+	selfPID := os.Getpid()
+	var records []StandaloneTmuxFreezeRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		sessName := strings.TrimSpace(parts[0])
+		panePID, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err != nil || panePID <= 1 || exclude[sessName] {
+			continue
+		}
+		desc := goal.ListDescendantPIDs(panePID)
+		if len(desc) == 0 {
+			continue
+		}
+		var frozen []int
+		for _, p := range desc {
+			if p <= 1 || p == selfPID {
+				continue
+			}
+			if syscall.Kill(p, syscall.SIGSTOP) == nil {
+				frozen = append(frozen, p)
+			}
+		}
+		if len(frozen) > 0 {
+			records = append(records, StandaloneTmuxFreezeRecord{
+				Session:  sessName,
+				PanePID:  panePID,
+				PIDs:     frozen,
+				FrozenAt: time.Now().UTC().Format(time.RFC3339),
+				Reason:   reason,
+			})
+		}
+	}
+	_ = os.MkdirAll(homeDir, 0700)
+	raw, _ := json.MarshalIndent(records, "", "  ")
+	_ = os.WriteFile(filepath.Join(homeDir, "frozen-tmux.json"), raw, 0600)
+	return records, nil
+}
+
+// UnfreezeStandaloneTmuxAgents resumes all PIDs recorded in <homeDir>/frozen-tmux.json
+// and removes the ledger file.
+func UnfreezeStandaloneTmuxAgents(homeDir string) ([]StandaloneTmuxFreezeRecord, error) {
+	if homeDir == "" {
+		homeDir = DefaultHomeDir()
+	}
+	ledgerPath := filepath.Join(homeDir, "frozen-tmux.json")
+	raw, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var records []StandaloneTmuxFreezeRecord
+	if err := json.Unmarshal(raw, &records); err != nil {
+		return nil, err
+	}
+	for _, rec := range records {
+		targets := slices.Clone(rec.PIDs)
+		for _, p := range goal.ListDescendantPIDs(rec.PanePID) {
+			if !slices.Contains(targets, p) {
+				targets = append(targets, p)
+			}
+		}
+		for _, p := range targets {
+			if p > 1 {
+				_ = syscall.Kill(p, syscall.SIGCONT)
+			}
+		}
+	}
+	_ = os.Remove(ledgerPath)
+	return records, nil
+}

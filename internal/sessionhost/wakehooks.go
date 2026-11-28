@@ -126,6 +126,12 @@ func (h *Host) ListWakeHooks() []WakeHook {
 // FireWakeHooks evaluates and dispatches registered WakeHooks when the session
 // reaches true quiescence or a GoalChain lifecycle transition.
 func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail string) int {
+	h.mu.Lock()
+	if h.state.Frozen {
+		h.mu.Unlock()
+		return 0
+	}
+	h.mu.Unlock()
 	h.CheckModelRevert(event)
 	h.StepReminders(ctx, time.Now(), event)
 	h.mu.Lock()

@@ -128,6 +128,11 @@ type State struct {
 	PendingInteractive []InteractiveQueueItem `json:"pending_interactive,omitempty"`
 	BackgroundWork     int                    `json:"background_work,omitempty"`
 	RunnerPID          int                    `json:"runner_pid,omitempty"`
+	Frozen             bool                   `json:"frozen,omitempty"`
+	FrozenAt           string                 `json:"frozen_at,omitempty"`
+	FreezeReason       string                 `json:"freeze_reason,omitempty"`
+	FrozenPIDs         []int                  `json:"frozen_pids,omitempty"`
+	PreFreezeFence     string                 `json:"pre_freeze_fence,omitempty"`
 }
 
 type Config struct {

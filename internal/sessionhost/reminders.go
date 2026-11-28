@@ -184,7 +184,7 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 		h.mu.Unlock()
 		return false, errors.New("host_unavailable")
 	}
-	if len(h.state.PendingInteractive) == 0 || h.state.Mode != ModeInteractive || h.state.TmuxSession == "" {
+	if len(h.state.PendingInteractive) == 0 || h.state.Mode != ModeInteractive || h.state.TmuxSession == "" || h.state.Frozen {
 		h.mu.Unlock()
 		return false, nil
 	}
@@ -327,7 +327,7 @@ func (h *Host) ListReminders() []Reminder {
 // or via enqueueNotice (in headless mode).
 func (h *Host) StepReminders(ctx context.Context, now time.Time, triggerEvent string) int {
 	h.mu.Lock()
-	if h.ctx.Err() != nil || h.err != nil || len(h.state.Reminders) == 0 {
+	if h.ctx.Err() != nil || h.err != nil || len(h.state.Reminders) == 0 || h.state.Frozen {
 		h.mu.Unlock()
 		return 0
 	}

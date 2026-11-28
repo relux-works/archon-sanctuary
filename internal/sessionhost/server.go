@@ -26,8 +26,9 @@ type Request struct {
 	Reminder  *Reminder        `json:"reminder,omitempty"`
 	RemID     string           `json:"reminder_id,omitempty"`
 	ModelCtrl *ModelSwitchControl `json:"model_ctrl,omitempty"`
-	Mode      string           `json:"mode,omitempty"`
-	SelfToken string           `json:"self_token,omitempty"`
+	Mode      string              `json:"mode,omitempty"`
+	SelfToken string              `json:"self_token,omitempty"`
+	Reason    string              `json:"reason,omitempty"`
 }
 
 type Response struct {
@@ -78,6 +79,9 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 				return
 			case <-ticker.C:
 				st := host.Snapshot()
+				if st.Frozen {
+					continue
+				}
 				if (st.Goal != nil && st.Goal.State == goal.StatusActive) || len(st.WakeHooks) > 0 || st.RevertOnEvent != "" {
 					_, _, _ = host.StepGoal(ctx)
 				}
@@ -240,6 +244,14 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		_, _, err = host.RevertModel()
 	case ModelStatusOp:
 		// state snapshot already includes Selection, SavedSelection, RevertOnEvent
+	case FreezeOp:
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		_, err = host.Freeze(callCtx, request.Reason)
+	case UnfreezeOp:
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		_, err = host.Unfreeze(callCtx)
 	default:
 		err = errors.New("unsupported_operation")
 	}
