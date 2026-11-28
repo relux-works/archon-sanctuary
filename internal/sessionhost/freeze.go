@@ -316,9 +316,19 @@ func FallbackFreezeSession(ctx context.Context, homeDir, sock string, state Stat
 			targets = append(targets, p)
 		}
 	}
-	if state.RunnerPID > 0 {
-		addTarget(state.RunnerPID)
-		for _, p := range goal.ListDescendantPIDs(state.RunnerPID) {
+	runnerPID := state.RunnerPID
+	if runnerPID == 0 && execID != "" {
+		paths := ResolveSessionPaths(homeDir, execID, "", "", "")
+		if rc, err := runner.Dial(ctx, paths.RunnerSocket); err == nil {
+			if rstat, err := rc.Call(ctx, runner.Request{Op: "status", Execution: execID}); err == nil && rstat.PID > 0 {
+				runnerPID = rstat.PID
+			}
+			_ = rc.Close()
+		}
+	}
+	if runnerPID > 0 {
+		addTarget(runnerPID)
+		for _, p := range goal.ListDescendantPIDs(runnerPID) {
 			addTarget(p)
 		}
 	}
@@ -331,6 +341,9 @@ func FallbackFreezeSession(ctx context.Context, homeDir, sock string, state Stat
 	}
 	if execID != "" {
 		for _, hp := range findHostDaemonPIDs(ctx, execID) {
+			for _, p := range goal.ListDescendantPIDs(hp) {
+				addTarget(p)
+			}
 			addTarget(hp)
 		}
 	}
@@ -384,7 +397,7 @@ func FallbackUnfreezeSession(ctx context.Context, homeDir, sock, execID string) 
 func findHostDaemonPIDs(ctx context.Context, execID string) []int {
 	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "pgrep", "-f", "execution[= ]+"+execID+"(\\s|$)").Output()
+	out, err := exec.CommandContext(cctx, "pgrep", "-f", "execution[= ]+"+execID+"([[:space:]]|$)").Output()
 	if err != nil {
 		return nil
 	}
