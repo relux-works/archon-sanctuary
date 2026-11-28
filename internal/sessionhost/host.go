@@ -709,7 +709,7 @@ func (h *Host) deliverNext() bool {
 		return false
 	}
 	h.mu.Lock()
-	if h.ctx.Err() != nil || h.err != nil || h.state.Fence != "open" || h.state.InputState != InputIdle || h.state.SecurityStopped || !h.debugAutomaticLocked() {
+	if h.ctx.Err() != nil || h.err != nil || h.state.Frozen || h.state.Fence != "open" || h.state.InputState != InputIdle || h.state.SecurityStopped || !h.debugAutomaticLocked() {
 		h.mu.Unlock()
 		return false
 	}
@@ -776,6 +776,9 @@ func (h *Host) deliverNext() bool {
 	next.Records = slices.Clone(next.Records)
 	if applied {
 		next.Records[index].State = "applied"
+	} else if h.state.Frozen {
+		next.Records[index].State = "queued"
+		next.Fence = "held"
 	} else {
 		next.Fence = "unknown"
 	}
