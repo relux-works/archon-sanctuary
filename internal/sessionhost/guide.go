@@ -58,6 +58,13 @@ func RenderGuide(st State) string {
 	b.WriteString("- Resume all frozen sessions and flush queued WakeHooks/reminders after VPN switch completes:\n")
 	b.WriteString("  - `archon-sanctuary unfreeze --all` (or `--execution <id>`)\n\n")
 
+	b.WriteString("## Two-Tier Fleet Model Hierarchy & Per-Session `ANTIGRAVITY_APP_DATA_DIR` Isolation\n\n")
+	b.WriteString("- **Tech Leads (`*-lead`) on Neon (`gemini-4-neon-xhigh`, `effort: xhigh`)**: Every concurrent `agy` session uses an isolated per-session `ANTIGRAVITY_APP_DATA_DIR=\"<session_dir>/agy-app-data\"` (auto-provisioned by `archon-sanctuary start`) so parallel Neon leads never contend on a shared session lock.\n")
+	b.WriteString("- **Padawan Workers (`*-worker-*`) on Latest Claude & Codex Only**:\n")
+	b.WriteString("  - **Claude Code (`claude`)**: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2` (never legacy 4.x models).\n")
+	b.WriteString("  - **Codex (`codex`)**: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`.\n")
+	b.WriteString("  - The Neon Tech Lead adversarially reviews every padawan diff/PR (`git diff` / `gh pr diff`) and verifies `-race` tests before landing.\n\n")
+
 	if feat.Reminders {
 		b.WriteString("## Self-Reminders & Input-Safe Interactive Delivery (`ENABLED`)\n\n")
 		b.WriteString("- Schedule periodic (`--every 6h`), one-shot (`--after 15m`), or event-triggered (`--on quiescent`) self-reminders:\n")

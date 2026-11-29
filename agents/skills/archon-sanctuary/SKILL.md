@@ -29,3 +29,12 @@ archon-sanctuary switch-mode --execution <id> --mode interactive
 archon-sanctuary attach --execution <id>
 archon-sanctuary rules list | add | test
 ```
+
+## 3. Two-Tier Fleet Model Hierarchy & Per-Session `ANTIGRAVITY_APP_DATA_DIR` Isolation
+
+- **Tech Leads (`*-lead`) MUST ALWAYS run on Neon (`gemini-4-neon-xhigh`, `effort: xhigh`)**:
+  - Every `agy` session under `archon-sanctuary` MUST use an isolated per-session `ANTIGRAVITY_APP_DATA_DIR="<session_dir>/agy-app-data"` (automatically provisioned and injected by `archon-sanctuary start`, or exported in `run_lead.sh` with `antigravity-oauth-token`, `builtin`, `bin`, `settings.json`, and `installation_id` linked/copied from the base environment). Never share a single `ANTIGRAVITY_APP_DATA_DIR` across concurrent `agy --continue` sessions.
+- **Padawan Workers (`*-worker-*`) for grunt work MUST run ONLY on the latest Claude Code or latest Codex generation models**:
+  - **Claude Code (`claude`) latest models only**: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2` (never legacy 4.x models).
+  - **Codex (`codex`) latest models only**: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`.
+  - The Neon Tech Lead (`gemini-4-neon-xhigh`) supervises all padawans via `GoalChain` + `WakeHooks` and performs an adversarial line-by-line review of every padawan diff/PR before landing.

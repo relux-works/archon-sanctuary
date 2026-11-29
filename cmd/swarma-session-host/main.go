@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +25,44 @@ import (
 func fail(code string, exit int) {
 	fmt.Fprintln(os.Stderr, code)
 	os.Exit(exit)
+}
+
+// ensureIsolatedAgyAppData provisions a per-session ANTIGRAVITY_APP_DATA_DIR
+// under <stateDir>/agy-app-data (linking oauth token, builtin, and bin from the
+// base antigravity environment) so concurrent Neon (agy) sessions never collide
+// on a shared app-data lock.
+func ensureIsolatedAgyAppData(stateDir string, env []string) []string {
+	if stateDir == "" {
+		return env
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "ANTIGRAVITY_APP_DATA_DIR=") {
+			return env
+		}
+	}
+	isolatedDir := stateDir + "/agy-app-data"
+	if err := os.MkdirAll(isolatedDir, 0700); err != nil {
+		return env
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		_ = os.Symlink(home+"/.gemini/antigravity-cli/antigravity-oauth-token", isolatedDir+"/antigravity-oauth-token")
+		baseEnv := home + "/.archon/environments/tech-lead/antigravity/antigravity-cli"
+		if _, err := os.Stat(baseEnv); err != nil {
+			baseEnv = home + "/.curator/environments/tech-lead/antigravity/antigravity-cli"
+		}
+		if _, err := os.Stat(baseEnv); err == nil {
+			_ = os.Symlink(baseEnv+"/builtin", isolatedDir+"/builtin")
+			_ = os.Symlink(baseEnv+"/bin", isolatedDir+"/bin")
+			if b, err := os.ReadFile(baseEnv + "/settings.json"); err == nil {
+				_ = os.WriteFile(isolatedDir+"/settings.json", b, 0600)
+			}
+			if b, err := os.ReadFile(baseEnv + "/installation_id"); err == nil {
+				_ = os.WriteFile(isolatedDir+"/installation_id", b, 0644)
+			}
+		}
+	}
+	return append(slices.Clone(env), "ANTIGRAVITY_APP_DATA_DIR="+isolatedDir)
 }
 
 func main() {
@@ -182,6 +221,7 @@ func serve(args []string, withRunner bool) int {
 			fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
 			return 2
 		}
+		plan.Env = ensureIsolatedAgyAppData(cfg.StateDir, plan.Env)
 		plan.Env = append(slices.Clone(plan.Env),
 			sessionhost.SelfTokenEnv+"="+cfg.SelfToken,
 			sessionhost.ExecutionEnv+"="+cfg.Execution,
