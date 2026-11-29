@@ -18,16 +18,17 @@ const (
 var ErrAccessLocked = errors.New("access_locked")
 
 type Features struct {
-	AutoUnstuck    bool `json:"auto_unstuck"`
-	GoalChain      bool `json:"goal_chain"`
-	AgentSelfGoals bool `json:"agent_self_goals"`
-	WakeHooks      bool `json:"wake_hooks"`
-	Reminders      bool `json:"reminders"`
-	ModelSwitch    bool `json:"model_switch"`
-	LiveModeSwitch bool `json:"live_mode_switch"`
-	ExternalAttach bool `json:"external_attach"`
-	ExternalPrompt bool `json:"external_prompt"`
-	ExternalGoals  bool `json:"external_goals"`
+	AutoUnstuck        bool `json:"auto_unstuck"`
+	AutoSupervisorHook bool `json:"auto_supervisor_hook"`
+	GoalChain          bool `json:"goal_chain"`
+	AgentSelfGoals     bool `json:"agent_self_goals"`
+	WakeHooks          bool `json:"wake_hooks"`
+	Reminders          bool `json:"reminders"`
+	ModelSwitch        bool `json:"model_switch"`
+	LiveModeSwitch     bool `json:"live_mode_switch"`
+	ExternalAttach     bool `json:"external_attach"`
+	ExternalPrompt     bool `json:"external_prompt"`
+	ExternalGoals      bool `json:"external_goals"`
 }
 
 type GlobalConfig struct {
@@ -39,29 +40,31 @@ type GlobalConfig struct {
 func DefaultFeaturesForAccess(access string) Features {
 	if access == AccessLocked {
 		return Features{
-			AutoUnstuck:    true,
-			GoalChain:      true,
-			AgentSelfGoals: true,
-			WakeHooks:      true,
-			Reminders:      true,
-			ModelSwitch:    true,
-			LiveModeSwitch: false,
-			ExternalAttach: false,
-			ExternalPrompt: false,
-			ExternalGoals:  false,
+			AutoUnstuck:        true,
+			AutoSupervisorHook: true,
+			GoalChain:          true,
+			AgentSelfGoals:     true,
+			WakeHooks:          true,
+			Reminders:          true,
+			ModelSwitch:        true,
+			LiveModeSwitch:     false,
+			ExternalAttach:     false,
+			ExternalPrompt:     false,
+			ExternalGoals:      false,
 		}
 	}
 	return Features{
-		AutoUnstuck:    true,
-		GoalChain:      true,
-		AgentSelfGoals: true,
-		WakeHooks:      true,
-		Reminders:      true,
-		ModelSwitch:    true,
-		LiveModeSwitch: true,
-		ExternalAttach: true,
-		ExternalPrompt: true,
-		ExternalGoals:  true,
+		AutoUnstuck:        true,
+		AutoSupervisorHook: true,
+		GoalChain:          true,
+		AgentSelfGoals:     true,
+		WakeHooks:          true,
+		Reminders:          true,
+		ModelSwitch:        true,
+		LiveModeSwitch:     true,
+		ExternalAttach:     true,
+		ExternalPrompt:     true,
+		ExternalGoals:      true,
 	}
 }
 

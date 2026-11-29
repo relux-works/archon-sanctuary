@@ -73,6 +73,18 @@ func RenderGuide(st State) string {
 		b.WriteString("- In `interactive` (`tmux`) mode, all reminders, WakeHooks, and nudges wait in `PendingInteractive` while the operator is typing (`>` / `❯`) or while a turn is generating, flushing only when the input box is empty.\n\n")
 	}
 
+	if feat.WakeHooks {
+		b.WriteString("## Supervisor WakeHooks & Policy-Refusal Escalation (`ENABLED`)\n\n")
+		b.WriteString("- **Sanctuary-First Worker Launching**: Launch all Claude/Codex padawan workers through `archon-sanctuary start` by default unless the operator explicitly requests a bare run.\n")
+		if feat.AutoSupervisorHook {
+			b.WriteString("- **Auto-Attached Repeatable Supervisor Hook (`auto_supervisor_hook: ENABLED`)**: When you spawn a child worker from inside a supervised lead session (`ARCHON_SESSION_EXECUTION` set, or `--supervisor <lead>`), `archon-sanctuary start` automatically attaches a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,unstuck,goal_stalled,goal_completed,quiescent`.\n")
+		}
+		b.WriteString("- **Repeatable (`--repeatable`, default) vs. One-Shot (`--once`)**:\n")
+		b.WriteString("  - Repeatable hooks (`Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (e.g. policy/safety refusal reframe), `unstuck`, `goal_stalled`, or `quiescent` without being removed.\n")
+		b.WriteString("  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove.\n")
+		b.WriteString("  - Manual subscription: `archon-sanctuary hooks subscribe-supervisor --execution <worker> --notify-execution " + execID + " [--repeatable|--once]`\n\n")
+	}
+
 	if feat.ModelSwitch {
 		b.WriteString("## Dynamic Model & Reasoning Self-Switch (`ENABLED`)\n\n")
 		b.WriteString("- **Token & Latency Economy**: For mechanical tasks (worktree cleanups, boilerplate edits, test runs), switch reasoning effort down to `low` or `medium` (or a lighter model) and arm `--revert-on goal_step` or `--revert-on quiescent` so Sanctuary automatically restores your primary `high` selection when the step/turn finishes:\n")

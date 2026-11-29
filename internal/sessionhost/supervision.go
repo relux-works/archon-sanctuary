@@ -373,7 +373,7 @@ func (h *Host) EvaluateUnstuckWithMode(text string, onlyModal bool) (unstuck.Mat
 	}
 	detail := fmt.Sprintf("session=%s tmux=%s rule=%s attempt=%d action=%s exhausted=%v matched=%q suggested_action=%q excerpt=%q",
 		execID, tmuxSess, res.RuleID, res.Attempt, res.Action, res.Exhausted, res.MatchedText, res.SuggestedAction, excerpt)
-	triggerBase := fmt.Sprintf("%s-%d-ex-%v", res.RuleID, res.Attempt, res.Exhausted)
+	triggerBase := fmt.Sprintf("%s-%d-ex-%v-%d", res.RuleID, res.Attempt, res.Exhausted, time.Now().UnixNano())
 	h.FireWakeHooks(ctx, WakeEventUnstuck, "unstuck-"+triggerBase, detail)
 	if res.NotifySupervisor || res.Exhausted || res.Action == unstuck.ActionNotifySupervisor {
 		h.FireWakeHooks(ctx, WakeEventInterventionNeeded, "intervention-"+triggerBase, detail)

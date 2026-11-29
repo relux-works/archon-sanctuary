@@ -118,13 +118,20 @@ func serve(args []string, withRunner bool) int {
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr string
+	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor string
 	var runnerPID int
+	var autoSupHook bool
+	defaultSupervisor := strings.TrimSpace(os.Getenv(sessionhost.ExecutionEnv))
+	if defaultSupervisor == "" {
+		defaultSupervisor = strings.TrimSpace(os.Getenv(sessionhost.LegacyExecutionEnv))
+	}
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory (defaults to ~/.archon/sanctuary)")
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
 	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
+	flags.StringVar(&supervisor, "supervisor", defaultSupervisor, "parent supervisor execution ID for auto-attached repeatable WakeHook (defaults to caller ARCHON_SESSION_EXECUTION)")
+	flags.BoolVar(&autoSupHook, "auto-supervisor-hook", true, "automatically attach repeatable supervisor WakeHook on startup when --supervisor / parent ARCHON_SESSION_EXECUTION is present")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
 	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive (tmux)")
 	flags.StringVar(&cfg.TmuxSession, "tmux-session", "", "managed tmux session name for interactive mode")
@@ -250,6 +257,9 @@ func serve(args []string, withRunner bool) int {
 	defer host.Close()
 	if runnerPID > 0 {
 		host.SetRunnerPID(runnerPID)
+	}
+	if autoSupHook && strings.TrimSpace(supervisor) != "" {
+		host.EnsureAutoSupervisorHook(supervisor)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

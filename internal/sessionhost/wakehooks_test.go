@@ -138,4 +138,36 @@ func TestSupervisorInterventionSubscriptionOnRefusalAndModalDialog(t *testing.T)
 	if !strings.HasPrefix(msg, "intervention_needed|") || !strings.Contains(msg, "rule=security-review-refusal-reframe") || !strings.Contains(msg, "defensive-audit reframe") {
 		t.Fatalf("unexpected supervisor notification payload: %s", msg)
 	}
+
+	// 3. Verify EnsureAutoSupervisorHook attaches a repeatable (Once: false) supervisor hook
+	// and that repeatable hooks fire across 3+ consecutive refusal events even after exhaustion,
+	// whereas a one-shot (Once: true) hook fires only once and is removed.
+	autoHook, created := h.EnsureAutoSupervisorHook("tech-lead-neon")
+	if !created || autoHook.Once || autoHook.TargetExecution != "tech-lead-neon" {
+		t.Fatalf("expected EnsureAutoSupervisorHook to create repeatable hook, got created=%v hook=%+v", created, autoHook)
+	}
+	onceFile := filepath.Join(t.TempDir(), "once.log")
+	_, _ = h.AddWakeHook(sessionhost.WakeHook{
+		ID:      "once-sup",
+		Events:  []string{"intervention_needed"},
+		Command: "printf '1\n' >> " + onceFile,
+		Once:    true,
+	})
+	_, _ = h.EvaluateUnstuck(win)
+	_, _ = h.EvaluateUnstuck(win)
+	var gotRep, gotOnce int
+	for _, wh := range h.ListWakeHooks() {
+		if wh.ID == "sup-cto" {
+			gotRep = wh.FiredCount
+		}
+		if wh.ID == "once-sup" {
+			gotOnce++
+		}
+	}
+	if gotRep != 3 {
+		t.Fatalf("expected repeatable hook sup-cto FiredCount=3 across 3 refusals, got %d", gotRep)
+	}
+	if gotOnce != 0 {
+		t.Fatalf("expected one-shot hook once-sup to be auto-removed after firing once")
+	}
 }

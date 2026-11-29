@@ -308,7 +308,7 @@ func hooksCmd(args []string) {
 	sub := args[0]
 	flags := flag.NewFlagSet("hooks "+sub, flag.ExitOnError)
 	var homeDir, execution, socket, id, eventsCSV, targetExec, tmuxSess, cmdStr, promptTpl string
-	var once bool
+	var once, repeatable bool
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
@@ -317,7 +317,7 @@ func hooksCmd(args []string) {
 	if sub == "add" || sub == "subscribe-supervisor" {
 		defaultEvents := "quiescent,goal_completed,goal_stalled,intervention_needed"
 		if sub == "subscribe-supervisor" {
-			defaultEvents = "intervention_needed,unstuck,goal_stalled"
+			defaultEvents = "intervention_needed,unstuck,goal_stalled,goal_completed,quiescent"
 		}
 		flags.StringVar(&id, "id", "", "wake hook ID")
 		flags.StringVar(&eventsCSV, "on", defaultEvents, "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck,intervention_needed")
@@ -325,11 +325,15 @@ func hooksCmd(args []string) {
 		flags.StringVar(&tmuxSess, "tmux", "", "supervisor tmux session to notify")
 		flags.StringVar(&cmdStr, "command", "", "local shell command to run on wake")
 		flags.StringVar(&promptTpl, "prompt", "", "custom wake prompt message")
-		flags.BoolVar(&once, "once", false, "fire once then remove automatically")
+		flags.BoolVar(&once, "once", false, "one-shot hook: fire once then remove automatically")
+		flags.BoolVar(&repeatable, "repeatable", true, "multi-fire repeatable hook: keep active across multiple events (default true; overridden by --once)")
 	} else if sub == "remove" {
 		flags.StringVar(&id, "id", "", "wake hook ID to remove")
 	}
 	flags.Parse(args[1:])
+	if !repeatable {
+		once = true
+	}
 	socket = resolveSocket(homeDir, execution, socket)
 	if socket == "" {
 		fail("invalid_request", 2)

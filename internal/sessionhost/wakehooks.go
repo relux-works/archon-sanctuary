@@ -61,6 +61,51 @@ func (h *Host) wakeHooksEnabledLocked() bool {
 	return true
 }
 
+func (h *Host) AutoSupervisorHookEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.wakeHooksEnabledLocked() {
+		return false
+	}
+	if h.state.Features != nil {
+		return h.state.Features.AutoSupervisorHook
+	}
+	return true
+}
+
+// EnsureAutoSupervisorHook registers a default-on, repeatable (Once: false)
+// supervisor WakeHook for parentExec on session startup whenever
+// AutoSupervisorHook is enabled and parentExec is non-empty and distinct from
+// the supervised session's own Execution ID.
+func (h *Host) EnsureAutoSupervisorHook(parentExec string) (WakeHook, bool) {
+	parentExec = strings.TrimSpace(parentExec)
+	if parentExec == "" || !h.AutoSupervisorHookEnabled() {
+		return WakeHook{}, false
+	}
+	h.mu.Lock()
+	selfExec := strings.TrimSpace(h.state.Execution)
+	h.mu.Unlock()
+	if selfExec == "" || strings.EqualFold(parentExec, selfExec) {
+		return WakeHook{}, false
+	}
+	hookID := fmt.Sprintf("sup-%s-%s", parentExec, selfExec)
+	for _, existing := range h.ListWakeHooks() {
+		if existing.ID == hookID || (existing.TargetExecution == parentExec && !existing.Once && existing.matchesEvent(WakeEventInterventionNeeded)) {
+			return existing, false
+		}
+	}
+	wh, err := h.AddWakeHook(WakeHook{
+		ID:              hookID,
+		Events:          []string{WakeEventInterventionNeeded, WakeEventUnstuck, WakeEventGoalStalled, WakeEventGoalCompleted, WakeEventQuiescent},
+		TargetExecution: parentExec,
+		Once:            false,
+	})
+	if err != nil {
+		return WakeHook{}, false
+	}
+	return wh, true
+}
+
 func (h *Host) AddWakeHook(hook WakeHook) (WakeHook, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

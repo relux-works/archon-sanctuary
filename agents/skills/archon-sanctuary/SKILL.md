@@ -38,3 +38,12 @@ archon-sanctuary rules list | add | test
   - **Claude Code (`claude`) latest models only**: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2` (never legacy 4.x models).
   - **Codex (`codex`) latest models only**: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`.
   - The Neon Tech Lead (`gemini-4-neon-xhigh`) supervises all padawans via `GoalChain` + `WakeHooks` and performs an adversarial line-by-line review of every padawan diff/PR before landing.
+
+## 4. Mandatory Sanctuary Worker Launching & Repeatable Supervisor WakeHooks
+
+- **Sanctuary-First Worker Rule**: Always launch Claude/Codex padawan workers through `archon-sanctuary start` unless the founder explicitly requests a bare run. Never spawn raw unsupervised `claude -p` or `codex exec` background shell tasks when delegating worker slices.
+- **Default-On `auto_supervisor_hook` Feature Toggle**:
+  - When a Tech Lead spawns a child worker via `archon-sanctuary start`, `archon-sanctuary` automatically inherits the caller's `ARCHON_SESSION_EXECUTION` (`--supervisor <lead-id>`, `--auto-supervisor-hook=true`) and registers a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,unstuck,goal_stalled,goal_completed,quiescent`.
+- **Repeatable (`--repeatable`, default) vs. One-Shot (`--once`) Hooks**:
+  - Repeatable hooks (`--repeatable`, `Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (such as a policy/safety refusal reframe), `unstuck`, `goal_stalled`, or `quiescent`.
+  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove.
