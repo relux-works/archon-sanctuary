@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -434,4 +436,67 @@ func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
 			h.wake()
 		}
 	}
+}
+
+// ReadHeadlessOutputWindow reads the trailing output window (up to 4 KiB) from
+// a headless runner buffer and/or the latest *-exec.log in StateDir so the
+// 1-second supervision loop can run EvaluateUnstuck (e.g. policy-refusal
+// detection and WakeEventInterventionNeeded hooks) even without a tmux session.
+func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
+	h.mu.Lock()
+	if h.ctx.Err() != nil || h.err != nil || h.state.Frozen {
+		h.mu.Unlock()
+		return ""
+	}
+	execID := h.state.Execution
+	epoch := h.state.Epoch
+	stateDir := h.cfg.StateDir
+	hasClient := h.client != nil
+	h.mu.Unlock()
+
+	const maxTail = 4096
+	var out string
+	if hasClient {
+		rctx, cancel := context.WithTimeout(ctx, h.cfg.IOTimeout)
+		read, err := h.client.Call(rctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: 0})
+		cancel()
+		if err == nil && read.Code == "ok" && len(read.Data) > 0 {
+			data := read.Data
+			if len(data) > maxTail {
+				data = data[len(data)-maxTail:]
+			}
+			out = string(data)
+		}
+	}
+	if stateDir != "" {
+		if matches, err := filepath.Glob(filepath.Join(stateDir, "*-exec.log")); err == nil && len(matches) > 0 {
+			latestPath := ""
+			var latestTime time.Time
+			for _, m := range matches {
+				if fi, err := os.Stat(m); err == nil && fi.Size() > 0 && fi.ModTime().After(latestTime) {
+					latestTime = fi.ModTime()
+					latestPath = m
+				}
+			}
+			if latestPath != "" {
+				if f, err := os.Open(latestPath); err == nil {
+					if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
+						off := fi.Size() - maxTail
+						if off < 0 {
+							off = 0
+						}
+						buf := make([]byte, fi.Size()-off)
+						if n, _ := f.ReadAt(buf, off); n > 0 {
+							if out != "" {
+								out += "\n"
+							}
+							out += string(buf[:n])
+						}
+					}
+					_ = f.Close()
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(out)
 }

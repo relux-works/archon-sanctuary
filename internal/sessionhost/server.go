@@ -107,6 +107,11 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 						}
 					}
 					cancel()
+				} else if !st.StopRequested && !st.SecurityStopped {
+					if win := host.ReadHeadlessOutputWindow(ctx); win != "" && win != lastUnstuckWindow {
+						lastUnstuckWindow = win
+						host.EvaluateUnstuck(win)
+					}
 				}
 			}
 		}
