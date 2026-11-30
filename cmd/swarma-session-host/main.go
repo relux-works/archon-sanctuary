@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -120,7 +122,7 @@ func serve(args []string, withRunner bool) int {
 	var cfg sessionhost.Config
 	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor string
 	var runnerPID int
-	var autoSupHook bool
+	var autoSupHook, detach, fresh bool
 	defaultSupervisor := strings.TrimSpace(os.Getenv(sessionhost.ExecutionEnv))
 	if defaultSupervisor == "" {
 		defaultSupervisor = strings.TrimSpace(os.Getenv(sessionhost.LegacyExecutionEnv))
@@ -133,6 +135,8 @@ func serve(args []string, withRunner bool) int {
 	flags.StringVar(&cfg.Execution, "session", "", "alias for --execution")
 	flags.StringVar(&supervisor, "supervisor", defaultSupervisor, "parent supervisor execution ID for auto-attached repeatable WakeHook (defaults to caller ARCHON_SESSION_EXECUTION)")
 	flags.BoolVar(&autoSupHook, "auto-supervisor-hook", true, "automatically attach repeatable supervisor WakeHook on startup when --supervisor / parent ARCHON_SESSION_EXECUTION is present")
+	flags.BoolVar(&detach, "detach", false, "detach session-host into a background setsid daemon and wait until host.sock is ready")
+	flags.BoolVar(&fresh, "fresh", false, "remove stale state.json/host.lock/sockets in session directory before starting")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
 	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive (tmux)")
 	flags.StringVar(&cfg.TmuxSession, "tmux-session", "", "managed tmux session name for interactive mode")
@@ -167,6 +171,59 @@ func serve(args []string, withRunner bool) int {
 		socket = paths.HostSocket
 		cfg.Socket = paths.RunnerSocket
 		cfg.StateDir = paths.StateDir
+	}
+	if fresh && cfg.StateDir != "" {
+		for _, f := range []string{"state.json", "host.lock", "host.sock", "runner.sock"} {
+			_ = os.Remove(filepath.Join(cfg.StateDir, f))
+		}
+	}
+	if detach && os.Getenv("ARCHON_SANCTUARY_DETACHED") != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			fail("executable_lookup_failed", 1)
+		}
+		logPath := os.DevNull
+		if cfg.StateDir != "" {
+			logPath = filepath.Join(cfg.StateDir, "host.log")
+		}
+		logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			fail("host_log_open_failed", 1)
+		}
+		devNull, _ := os.Open(os.DevNull)
+		cmd := exec.Command(exe, append([]string{name}, args...)...)
+		cmd.Env = append(os.Environ(), "ARCHON_SANCTUARY_DETACHED=1")
+		cmd.Stdin = devNull
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			_ = logFile.Close()
+			if devNull != nil {
+				_ = devNull.Close()
+			}
+			fail("detach_start_failed", 1)
+		}
+		_ = logFile.Close()
+		if devNull != nil {
+			_ = devNull.Close()
+		}
+		pid := cmd.Process.Pid
+		_ = cmd.Process.Release()
+		if socket != "" {
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				cctx, ccancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				resp, cerr := sessionhost.Call(cctx, socket, sessionhost.Request{Op: "status"})
+				ccancel()
+				if cerr == nil && resp.Code == "ok" {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "execution": cfg.Execution, "host_pid": pid, "detached": true})
+		return 0
 	}
 	cfg.Workspace = workspace
 	if adapter == "codex" && cfg.NoticeMode == "" {
