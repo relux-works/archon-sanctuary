@@ -1,6 +1,7 @@
 package sessionhost
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -421,7 +422,24 @@ func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
 		if next.Records[i].State != "unknown" {
 			continue
 		}
-		if applied, aerr := h.cfg.Adapter.Applied(read.Data, next.Records[i].Notice.toAdapter(), h.cfg.Selection); aerr == nil && applied {
+		targetNotice := next.Records[i].Notice.toAdapter()
+		cleaned := stripReadyPrelude(read.Data)
+		matched := false
+		if applied, aerr := h.cfg.Adapter.Applied(cleaned, targetNotice, h.cfg.Selection); aerr == nil && applied {
+			matched = true
+		} else {
+			for _, line := range bytes.Split(cleaned, []byte{'\n'}) {
+				if len(bytes.TrimSpace(line)) == 0 {
+					continue
+				}
+				frame := append(bytes.Clone(line), '\n')
+				if applied, aerr := h.cfg.Adapter.Applied(frame, targetNotice, h.cfg.Selection); aerr == nil && applied {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
 			next.Records[i].State = "applied"
 			changed = true
 		} else {
@@ -499,4 +517,12 @@ func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
 		}
 	}
 	return strings.TrimSpace(out)
+}
+
+func stripReadyPrelude(data []byte) []byte {
+	const readyLine = "{\"kind\":\"ready\"}\n"
+	for bytes.HasPrefix(data, []byte(readyLine)) {
+		data = data[len(readyLine):]
+	}
+	return data
 }

@@ -569,7 +569,7 @@ func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
 	}
 	if h.driver == nil {
 		data, err := h.cfg.Adapter.Encode(notice.toAdapter(), h.cfg.Selection)
-		if err != nil || len(data) == 0 || len(data) > 4096 {
+		if err != nil || len(data) == 0 || len(data) > 32768 {
 			return Record{}, errors.New("adapter_input_refused")
 		}
 	}
@@ -771,7 +771,7 @@ func (h *Host) deliverNext() bool {
 				}
 				emptyPolls = 0
 				output = append(output, read.Data...)
-				applied, err = h.cfg.Adapter.Applied(output, record.Notice.toAdapter(), h.cfg.Selection)
+				applied, err = h.cfg.Adapter.Applied(stripReadyPrelude(output), record.Notice.toAdapter(), h.cfg.Selection)
 				if applied || err != nil {
 					break
 				}
