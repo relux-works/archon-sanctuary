@@ -359,14 +359,28 @@ func (h *Host) resolveNativeSessionLocked() string {
 	return fmt.Sprintf("sess-%s", h.state.Execution)
 }
 
-// SwitchMode transitions a live session between "headless" and "interactive" (tmux)
+// SwitchMode transitions a live session between "headless" and "interactive"
 // on the fly while preserving NativeSession (--resume <session_id>) and incrementing Epoch.
 func (h *Host) SwitchMode(ctx context.Context, targetMode string) (State, error) {
+	return h.SwitchModeWithBackend(ctx, targetMode, "")
+}
+
+// SwitchModeWithBackend transitions a live session between "headless" and
+// "interactive", optionally overriding the InteractiveBackend ("tmux" | "native").
+func (h *Host) SwitchModeWithBackend(ctx context.Context, targetMode, backendOverride string) (State, error) {
 	if targetMode != ModeHeadless && targetMode != ModeInteractive {
 		return State{}, errors.New("unsupported_execution_mode")
 	}
 	if ctx == nil || ctx.Err() != nil {
 		return State{}, errors.New("context_invalid")
+	}
+	var resolvedBackend string
+	if strings.TrimSpace(backendOverride) != "" {
+		var err error
+		resolvedBackend, err = ValidInteractiveBackend(backendOverride)
+		if err != nil {
+			return State{}, err
+		}
 	}
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil {
@@ -381,16 +395,12 @@ func (h *Host) SwitchMode(ctx context.Context, targetMode string) (State, error)
 		h.mu.Unlock()
 		return State{}, ErrAccessLocked
 	}
-	currentMode := h.state.Mode
-	if currentMode == "" {
-		currentMode = ModeHeadless
+	if resolvedBackend == "" {
+		resolvedBackend = h.effectiveInteractiveBackendLocked()
 	}
+	backend := h.backendForNameLocked(resolvedBackend)
 	nativeSess := h.resolveNativeSessionLocked()
-	tmuxName := h.state.TmuxSession
-	if tmuxName == "" {
-		tmuxName = "curator-" + h.state.Execution
-	}
-	tmuxDrv := h.tmuxDriver()
+	sessID := h.interactiveSessionIDForLocked(resolvedBackend)
 	workDir := h.cfg.Workspace
 	adapter := h.state.Adapter
 	h.mu.Unlock()
@@ -398,13 +408,27 @@ func (h *Host) SwitchMode(ctx context.Context, targetMode string) (State, error)
 	callCtx, cancel := context.WithTimeout(ctx, h.cfg.IOTimeout)
 	defer cancel()
 
+	var nativePID int
 	if targetMode == ModeInteractive {
 		resumeCmd := BuildResumeCommand(adapter, nativeSess)
-		if err := tmuxDrv.StartSession(callCtx, tmuxName, workDir, resumeCmd); err != nil {
+		if err := backend.Start(callCtx, InteractiveStartSpec{
+			SessionID: sessID,
+			WorkDir:   workDir,
+			Command:   resumeCmd,
+		}); err != nil {
+			if resolvedBackend == BackendNative {
+				return State{}, errors.New("native_start_failed")
+			}
 			return State{}, errors.New("tmux_start_failed")
 		}
+		if resolvedBackend == BackendNative {
+			nativePID = backend.ProcessPID(callCtx, sessID)
+		}
 	} else {
-		if err := tmuxDrv.StopSession(callCtx, tmuxName); err != nil {
+		if err := backend.Stop(callCtx, sessID); err != nil {
+			if resolvedBackend == BackendNative {
+				return State{}, errors.New("native_stop_failed")
+			}
 			return State{}, errors.New("tmux_stop_failed")
 		}
 	}
@@ -415,13 +439,56 @@ func (h *Host) SwitchMode(ctx context.Context, targetMode string) (State, error)
 	next.Epoch++
 	next.Mode = targetMode
 	next.NativeSession = nativeSess
+	if resolvedBackend != "" {
+		next.InteractiveBackend = resolvedBackend
+		h.backend = backend
+	}
 	if targetMode == ModeInteractive {
-		next.TmuxSession = tmuxName
+		if resolvedBackend == BackendTmux {
+			next.TmuxSession = sessID
+		}
+		if nativePID > 0 {
+			h.runnerPID = nativePID
+			next.RunnerPID = nativePID
+		}
 	}
 	if err := h.persistLocked(next); err != nil {
 		return State{}, err
 	}
-	return debugPublicState(cloneState(h.state), time.Now()), nil
+	pub := debugPublicState(cloneState(h.state), time.Now())
+	pub.InteractiveBackend = h.effectiveInteractiveBackendLocked()
+	return pub, nil
+}
+
+// StartInteractive launches an interactive workload directly on the active
+// InteractiveBackend (e.g. `native` PTY multiplexer on `archon-sanctuary start --mode interactive`).
+func (h *Host) StartInteractive(ctx context.Context, spec InteractiveStartSpec) (int, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return 0, errors.New("context_invalid")
+	}
+	h.mu.Lock()
+	if h.ctx.Err() != nil || h.err != nil {
+		h.mu.Unlock()
+		return 0, errors.New("host_unavailable")
+	}
+	backendName := h.effectiveInteractiveBackendLocked()
+	backend := h.interactiveBackendLocked()
+	if spec.SessionID == "" {
+		spec.SessionID = h.interactiveSessionIDForLocked(backendName)
+	}
+	if spec.WorkDir == "" {
+		spec.WorkDir = h.cfg.Workspace
+	}
+	h.mu.Unlock()
+
+	if err := backend.Start(ctx, spec); err != nil {
+		return 0, err
+	}
+	pid := backend.ProcessPID(ctx, spec.SessionID)
+	if pid > 0 {
+		h.SetRunnerPID(pid)
+	}
+	return pid, nil
 }
 
 func (h *Host) tmuxDriver() TmuxDriver {
@@ -429,6 +496,85 @@ func (h *Host) tmuxDriver() TmuxDriver {
 		return h.cfg.Tmux
 	}
 	return OSTmuxDriver{}
+}
+
+func (h *Host) effectiveInteractiveBackendLocked() string {
+	featBackend := ""
+	if h.state.Features != nil {
+		featBackend = h.state.Features.InteractiveBackend
+	}
+	name, err := ResolveInteractiveBackend(h.state.InteractiveBackend, h.cfg.InteractiveBackend, featBackend)
+	if err != nil {
+		return BackendTmux
+	}
+	return name
+}
+
+func (h *Host) EffectiveInteractiveBackend() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.effectiveInteractiveBackendLocked()
+}
+
+func (h *Host) interactiveSessionIDForLocked(backendName string) string {
+	if backendName == BackendTmux {
+		if h.state.TmuxSession != "" {
+			return h.state.TmuxSession
+		}
+		return "curator-" + h.state.Execution
+	}
+	if h.state.TmuxSession != "" {
+		return h.state.TmuxSession
+	}
+	return "sanctuary-" + h.state.Execution
+}
+
+func (h *Host) InteractiveSessionID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.interactiveSessionIDForLocked(h.effectiveInteractiveBackendLocked())
+}
+
+func (h *Host) isInteractiveActiveLocked() bool {
+	if h.state.Mode != ModeInteractive {
+		return false
+	}
+	if h.effectiveInteractiveBackendLocked() == BackendNative {
+		return true
+	}
+	return h.state.TmuxSession != ""
+}
+
+func (h *Host) backendForNameLocked(name string) InteractiveBackend {
+	if h.backend != nil && h.backend.Name() == name {
+		return h.backend
+	}
+	if h.cfg.Backend != nil && h.cfg.Backend.Name() == name {
+		return h.cfg.Backend
+	}
+	if name == BackendNative {
+		return newNativeInteractiveBackend()
+	}
+	return NewTmuxBackend(h.tmuxDriver())
+}
+
+func (h *Host) interactiveBackendLocked() InteractiveBackend {
+	if h.backend != nil {
+		return h.backend
+	}
+	name := h.effectiveInteractiveBackendLocked()
+	h.backend = h.backendForNameLocked(name)
+	return h.backend
+}
+
+func (h *Host) InteractiveBackend() InteractiveBackend {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.interactiveBackendLocked()
+}
+
+var newNativeInteractiveBackend = func() InteractiveBackend {
+	return NewTmuxBackend(nil)
 }
 
 func (h *Host) recordUnstuckLocked(next *State, ev UnstuckEvent) {

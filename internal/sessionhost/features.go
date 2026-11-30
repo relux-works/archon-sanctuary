@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -18,17 +19,18 @@ const (
 var ErrAccessLocked = errors.New("access_locked")
 
 type Features struct {
-	AutoUnstuck        bool `json:"auto_unstuck"`
-	AutoSupervisorHook bool `json:"auto_supervisor_hook"`
-	GoalChain          bool `json:"goal_chain"`
-	AgentSelfGoals     bool `json:"agent_self_goals"`
-	WakeHooks          bool `json:"wake_hooks"`
-	Reminders          bool `json:"reminders"`
-	ModelSwitch        bool `json:"model_switch"`
-	LiveModeSwitch     bool `json:"live_mode_switch"`
-	ExternalAttach     bool `json:"external_attach"`
-	ExternalPrompt     bool `json:"external_prompt"`
-	ExternalGoals      bool `json:"external_goals"`
+	AutoUnstuck        bool   `json:"auto_unstuck"`
+	AutoSupervisorHook bool   `json:"auto_supervisor_hook"`
+	GoalChain          bool   `json:"goal_chain"`
+	AgentSelfGoals     bool   `json:"agent_self_goals"`
+	WakeHooks          bool   `json:"wake_hooks"`
+	Reminders          bool   `json:"reminders"`
+	ModelSwitch        bool   `json:"model_switch"`
+	LiveModeSwitch     bool   `json:"live_mode_switch"`
+	ExternalAttach     bool   `json:"external_attach"`
+	ExternalPrompt     bool   `json:"external_prompt"`
+	ExternalGoals      bool   `json:"external_goals"`
+	InteractiveBackend string `json:"interactive_backend,omitempty"`
 }
 
 type GlobalConfig struct {
@@ -51,6 +53,7 @@ func DefaultFeaturesForAccess(access string) Features {
 			ExternalAttach:     false,
 			ExternalPrompt:     false,
 			ExternalGoals:      false,
+			InteractiveBackend: BackendTmux,
 		}
 	}
 	return Features{
@@ -65,6 +68,7 @@ func DefaultFeaturesForAccess(access string) Features {
 		ExternalAttach:     true,
 		ExternalPrompt:     true,
 		ExternalGoals:      true,
+		InteractiveBackend: BackendTmux,
 	}
 }
 
@@ -97,6 +101,99 @@ func LoadGlobalConfig(homeDir string) (GlobalConfig, error) {
 	}
 	if cfg.MaxAccess == "" {
 		cfg.MaxAccess = AccessRemote
+	}
+	if b, err := ValidInteractiveBackend(cfg.Features.InteractiveBackend); err == nil {
+		cfg.Features.InteractiveBackend = b
+	} else {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// GetGlobalFeature returns the value of a named feature key in GlobalConfig.
+func GetGlobalFeature(cfg GlobalConfig, key string) (any, error) {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "interactive_backend":
+		return ValidInteractiveBackend(cfg.Features.InteractiveBackend)
+	case "auto_unstuck":
+		return cfg.Features.AutoUnstuck, nil
+	case "auto_supervisor_hook":
+		return cfg.Features.AutoSupervisorHook, nil
+	case "goal_chain":
+		return cfg.Features.GoalChain, nil
+	case "agent_self_goals":
+		return cfg.Features.AgentSelfGoals, nil
+	case "wake_hooks":
+		return cfg.Features.WakeHooks, nil
+	case "reminders":
+		return cfg.Features.Reminders, nil
+	case "model_switch":
+		return cfg.Features.ModelSwitch, nil
+	case "live_mode_switch":
+		return cfg.Features.LiveModeSwitch, nil
+	case "external_attach":
+		return cfg.Features.ExternalAttach, nil
+	case "external_prompt":
+		return cfg.Features.ExternalPrompt, nil
+	case "external_goals":
+		return cfg.Features.ExternalGoals, nil
+	default:
+		return nil, errors.New("unsupported_feature_key")
+	}
+}
+
+// SetGlobalFeature validates and persists a declarative feature toggle in
+// `<homeDir>/config.json`. Invalid keys or values fail closed.
+func SetGlobalFeature(homeDir, key, value string) (GlobalConfig, error) {
+	cfg, err := LoadGlobalConfig(homeDir)
+	if err != nil {
+		return GlobalConfig{}, err
+	}
+	k := strings.ToLower(strings.TrimSpace(key))
+	v := strings.TrimSpace(value)
+	if k == "interactive_backend" {
+		if v == "" {
+			return GlobalConfig{}, errors.New("unsupported_interactive_backend")
+		}
+		norm, err := ValidInteractiveBackend(v)
+		if err != nil {
+			return GlobalConfig{}, err
+		}
+		cfg.Features.InteractiveBackend = norm
+	} else {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return GlobalConfig{}, errors.New("invalid_feature_value")
+		}
+		switch k {
+		case "auto_unstuck":
+			cfg.Features.AutoUnstuck = b
+		case "auto_supervisor_hook":
+			cfg.Features.AutoSupervisorHook = b
+		case "goal_chain":
+			cfg.Features.GoalChain = b
+		case "agent_self_goals":
+			cfg.Features.AgentSelfGoals = b
+		case "wake_hooks":
+			cfg.Features.WakeHooks = b
+		case "reminders":
+			cfg.Features.Reminders = b
+		case "model_switch":
+			cfg.Features.ModelSwitch = b
+		case "live_mode_switch":
+			cfg.Features.LiveModeSwitch = b
+		case "external_attach":
+			cfg.Features.ExternalAttach = b
+		case "external_prompt":
+			cfg.Features.ExternalPrompt = b
+		case "external_goals":
+			cfg.Features.ExternalGoals = b
+		default:
+			return GlobalConfig{}, errors.New("unsupported_feature_key")
+		}
+	}
+	if err := SaveGlobalConfig(homeDir, cfg); err != nil {
+		return GlobalConfig{}, err
 	}
 	return cfg, nil
 }
@@ -154,8 +251,17 @@ func ResolveAccessAndFeatures(global GlobalConfig, requestedAccess string, overr
 		feat = DefaultFeaturesForAccess(mode)
 	}
 	if override != nil {
+		prevBackend := feat.InteractiveBackend
 		feat = *override
+		if feat.InteractiveBackend == "" {
+			feat.InteractiveBackend = prevBackend
+		}
 	}
+	normBackend, err := ValidInteractiveBackend(feat.InteractiveBackend)
+	if err != nil {
+		return "", Features{}, err
+	}
+	feat.InteractiveBackend = normBackend
 	if mode == AccessLocked {
 		feat.LiveModeSwitch = false
 		feat.ExternalAttach = false

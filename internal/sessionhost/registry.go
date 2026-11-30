@@ -24,10 +24,11 @@ type SessionPaths struct {
 }
 
 type SessionSummary struct {
-	Execution      string     `json:"execution"`
-	Adapter        string     `json:"adapter"`
-	Mode           string     `json:"mode"`
-	TmuxSession    string     `json:"tmux_session,omitempty"`
+	Execution          string     `json:"execution"`
+	Adapter            string     `json:"adapter"`
+	Mode               string     `json:"mode"`
+	InteractiveBackend string     `json:"interactive_backend,omitempty"`
+	TmuxSession        string     `json:"tmux_session,omitempty"`
 	InputState     InputState `json:"input_state"`
 	Fence          string     `json:"fence"`
 	Epoch          uint64     `json:"epoch"`
@@ -182,11 +183,19 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 				}
 			}
 		}
+		iback := st.InteractiveBackend
+		if iback == "" && st.Features != nil && st.Features.InteractiveBackend != "" {
+			iback = st.Features.InteractiveBackend
+		}
+		if iback == "" {
+			iback = BackendTmux
+		}
 		out = append(out, SessionSummary{
-			Execution:     st.Execution,
-			Adapter:       st.Adapter,
-			Mode:          mode,
-			TmuxSession:   st.TmuxSession,
+			Execution:          st.Execution,
+			Adapter:            st.Adapter,
+			Mode:               mode,
+			InteractiveBackend: iback,
+			TmuxSession:        st.TmuxSession,
 			InputState:    st.InputState,
 			Fence:         fence,
 			Epoch:         st.Epoch,

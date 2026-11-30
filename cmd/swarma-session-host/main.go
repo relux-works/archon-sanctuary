@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -67,11 +71,90 @@ func ensureIsolatedAgyAppData(stateDir string, env []string) []string {
 	return append(slices.Clone(env), "ANTIGRAVITY_APP_DATA_DIR="+isolatedDir)
 }
 
+func runNopRunner() int {
+	_, _ = os.Stdout.WriteString("{\"kind\":\"ready\"}\n")
+	reader := bufio.NewReaderSize(os.Stdin, localipc.MaxFrame)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return 0
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0
+		}
+		line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
+		if len(line) > 0 {
+			var env fixtureadapters.Envelope
+			if fixtureadapters.DecodeLine(bytes.NewReader(line), &env) == nil && env.Kind == "notice" {
+				env.Kind = "applied"
+				_ = fixtureadapters.WriteLine(os.Stdout, env)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return 0
+		}
+	}
+}
+
+func splitCommandArgs(s string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	inTok := false
+	for _, r := range s {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inTok = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inTok = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			inTok = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			inTok = true
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' {
+			if inTok {
+				out = append(out, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+			continue
+		}
+		cur.WriteRune(r)
+		inTok = true
+	}
+	if escaped || quote != 0 {
+		return nil, errors.New("invalid_command_quoting")
+	}
+	if inTok {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: archon-sanctuary start|serve|list|guide|status|wait|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
+		fail("usage: archon-sanctuary start|serve|list|guide|status|inspect|features|wait|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
+	case "__nop-runner":
+		os.Exit(runNopRunner())
 	case "start":
 		os.Exit(serve(os.Args[2:], true))
 	case "serve":
@@ -82,6 +165,10 @@ func main() {
 		guideCmd(os.Args[2:])
 	case "status":
 		cliCall(os.Args[2:], "status")
+	case "inspect":
+		inspectCmd(os.Args[2:])
+	case "features":
+		featuresCmd(os.Args[2:])
 	case "wait":
 		waitCmd(os.Args[2:])
 	case "observe":
@@ -122,7 +209,7 @@ func serve(args []string, withRunner bool) int {
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor string
+	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor, interactiveBackend, interactiveCmd string
 	var runnerPID int
 	var autoSupHook, detach, fresh bool
 	defaultSupervisor := strings.TrimSpace(os.Getenv(sessionhost.ExecutionEnv))
@@ -140,7 +227,9 @@ func serve(args []string, withRunner bool) int {
 	flags.BoolVar(&detach, "detach", false, "detach session-host into a background setsid daemon and wait until host.sock is ready")
 	flags.BoolVar(&fresh, "fresh", false, "remove stale state.json/host.lock/sockets in session directory before starting")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
-	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive (tmux)")
+	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive")
+	flags.StringVar(&interactiveBackend, "interactive-backend", "", "interactive backend override: tmux or native (defaults to global feature toggle)")
+	flags.StringVar(&interactiveCmd, "cmd", "", "interactive command line to run in native PTY mode (e.g. 'agy' or 'zsh')")
 	flags.StringVar(&cfg.TmuxSession, "tmux-session", "", "managed tmux session name for interactive mode")
 	flags.IntVar(&runnerPID, "runner-pid", 0, "existing process PID to supervise in interactive mode")
 	flags.StringVar(&cfg.AccessMode, "access", "", "locked, local or remote")
@@ -166,6 +255,28 @@ func serve(args []string, withRunner bool) int {
 	}
 	if !withRunner && cfg.Execution == "" && socket == "" && cfg.StateDir == "" {
 		return superviseDaemon(homeDir, cfg.AccessMode, listenAddr, cfg.UnstuckRulesPath)
+	}
+	globalCfg, gerr := sessionhost.LoadGlobalConfig(homeDir)
+	if gerr != nil {
+		fail(gerr.Error(), 2)
+	}
+	resolvedBackend, berr := sessionhost.ResolveInteractiveBackend(interactiveBackend, "", globalCfg.Features.InteractiveBackend)
+	if berr != nil {
+		fail(berr.Error(), 2)
+	}
+	cfg.InteractiveBackend = resolvedBackend
+	if cfg.Mode == sessionhost.ModeInteractive && resolvedBackend == sessionhost.BackendNative && interactiveCmd != "" {
+		if adapter == "" {
+			adapter = "json-fixture"
+		}
+		if inputState == "" {
+			inputState = string(sessionhost.InputIdle)
+		}
+	}
+	if workspace == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			workspace = cwd
+		}
 	}
 	if cfg.Execution != "" && (socket == "" || cfg.Socket == "" || cfg.StateDir == "") {
 		paths := sessionhost.ResolveSessionPaths(homeDir, cfg.Execution, cfg.StateDir, cfg.Socket, socket)
@@ -224,7 +335,7 @@ func serve(args []string, withRunner bool) int {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "execution": cfg.Execution, "host_pid": pid, "detached": true})
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "execution": cfg.Execution, "host_pid": pid, "detached": true, "interactive_backend": resolvedBackend})
 		return 0
 	}
 	cfg.Workspace = workspace
@@ -272,21 +383,67 @@ func serve(args []string, withRunner bool) int {
 	defer listener.Close()
 
 	cfg.SelfToken = sessionhost.GenerateSelfToken()
+	var nativeStartCmd []string
+	var nativeStartEnv []string
 	if withRunner {
 		var plan runner.Plan
-		in := os.Stdin
-		if planPath != "" {
-			f, err := os.Open(planPath)
-			if err != nil {
+		useNopRunner := false
+		if cfg.Mode == sessionhost.ModeInteractive && resolvedBackend == sessionhost.BackendNative && interactiveCmd != "" && planPath == "" {
+			argv, serr := splitCommandArgs(interactiveCmd)
+			if serr != nil || len(argv) == 0 {
+				fmt.Fprintln(os.Stderr, "invalid_interactive_command")
+				return 2
+			}
+			nativeStartCmd = argv
+			nativeStartEnv = os.Environ()
+			useNopRunner = true
+		} else {
+			in := os.Stdin
+			if planPath != "" {
+				f, err := os.Open(planPath)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
+					return 2
+				}
+				defer f.Close()
+				in = f
+			}
+			if localipc.Decode(in, &plan) != nil {
 				fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
 				return 2
 			}
-			defer f.Close()
-			in = f
+			if cfg.Mode == sessionhost.ModeInteractive && resolvedBackend == sessionhost.BackendNative {
+				if interactiveCmd != "" {
+					argv, serr := splitCommandArgs(interactiveCmd)
+					if serr != nil || len(argv) == 0 {
+						fmt.Fprintln(os.Stderr, "invalid_interactive_command")
+						return 2
+					}
+					nativeStartCmd = argv
+					nativeStartEnv = plan.Env
+				} else if cfg.TmuxSession == "" && runnerPID == 0 {
+					nativeStartCmd = append([]string{plan.Binary}, plan.Args...)
+					nativeStartEnv = plan.Env
+					useNopRunner = true
+				}
+			}
 		}
-		if localipc.Decode(in, &plan) != nil {
-			fmt.Fprintln(os.Stderr, "invalid_fixture_plan")
-			return 2
+		if useNopRunner {
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "executable_lookup_failed")
+				return 1
+			}
+			cwd := workspace
+			if !filepath.IsAbs(cwd) {
+				cwd = "/"
+			}
+			plan = runner.Plan{
+				Binary: exe,
+				Args:   []string{"__nop-runner"},
+				Cwd:    cwd,
+				Env:    []string{},
+			}
 		}
 		plan.Env = ensureIsolatedAgyAppData(cfg.StateDir, plan.Env)
 		plan.Env = append(slices.Clone(plan.Env),
@@ -295,6 +452,18 @@ func serve(args []string, withRunner bool) int {
 			sessionhost.LegacySelfTokenEnv+"="+cfg.SelfToken,
 			sessionhost.LegacyExecutionEnv+"="+cfg.Execution,
 		)
+		if len(nativeStartCmd) > 0 {
+			if nativeStartEnv == nil {
+				nativeStartEnv = os.Environ()
+			}
+			nativeStartEnv = ensureIsolatedAgyAppData(cfg.StateDir, nativeStartEnv)
+			nativeStartEnv = append(slices.Clone(nativeStartEnv),
+				sessionhost.SelfTokenEnv+"="+cfg.SelfToken,
+				sessionhost.ExecutionEnv+"="+cfg.Execution,
+				sessionhost.LegacySelfTokenEnv+"="+cfg.SelfToken,
+				sessionhost.LegacyExecutionEnv+"="+cfg.Execution,
+			)
+		}
 		srv, err := runner.Start(runner.Config{
 			Socket:     cfg.Socket,
 			Execution:  cfg.Execution,
@@ -315,7 +484,19 @@ func serve(args []string, withRunner bool) int {
 		return 1
 	}
 	defer host.Close()
-	if runnerPID > 0 {
+	if len(nativeStartCmd) > 0 {
+		sctx, scancel := context.WithTimeout(context.Background(), cfg.IOTimeout)
+		_, serr := host.StartInteractive(sctx, sessionhost.InteractiveStartSpec{
+			WorkDir: workspace,
+			Command: nativeStartCmd,
+			Env:     nativeStartEnv,
+		})
+		scancel()
+		if serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Error())
+			return 1
+		}
+	} else if runnerPID > 0 {
 		host.SetRunnerPID(runnerPID)
 	}
 	if autoSupHook && strings.TrimSpace(supervisor) != "" {
@@ -323,7 +504,24 @@ func serve(args []string, withRunner bool) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if withRunner && cfg.Mode != sessionhost.ModeInteractive && cfg.Socket != "" {
+	if len(nativeStartCmd) > 0 {
+		go func() {
+			t := time.NewTicker(500 * time.Millisecond)
+			defer t.Stop()
+			sessID := host.InteractiveSessionID()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if !host.InteractiveBackend().IsAlive(ctx, sessID) {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	} else if withRunner && cfg.Mode != sessionhost.ModeInteractive && cfg.Socket != "" {
 		go func() {
 			t := time.NewTicker(time.Second)
 			defer t.Stop()

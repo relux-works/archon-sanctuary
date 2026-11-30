@@ -40,8 +40,15 @@ func RenderGuide(st State) string {
 		fmt.Fprintf(&b, " (auto-revert to `%s/%s` on `%s`)", st.SavedSelection.Model, st.SavedSelection.Reasoning, st.RevertOnEvent)
 	}
 	b.WriteByte('\n')
-	fmt.Fprintf(&b, "- **Execution Mode**: `%s`", mode)
-	if mode == ModeInteractive && st.TmuxSession != "" {
+	iback := st.InteractiveBackend
+	if iback == "" {
+		iback = feat.InteractiveBackend
+	}
+	if iback == "" {
+		iback = BackendTmux
+	}
+	fmt.Fprintf(&b, "- **Execution Mode**: `%s` | **Interactive Backend**: `%s`", mode, iback)
+	if mode == ModeInteractive && iback == BackendTmux && st.TmuxSession != "" {
 		fmt.Fprintf(&b, " (tmux session: `%s`)", st.TmuxSession)
 	}
 	b.WriteByte('\n')
@@ -56,7 +63,11 @@ func RenderGuide(st State) string {
 	b.WriteString("  - `archon-sanctuary wait --execution " + execID + " --timeout 30m --format text` (or `--format json`)\n")
 	b.WriteString("  - While `>= 1` live `wait` subscriber is connected to `host.sock`, delivery uses the socket exclusively with two-phase atomic ACK and NEVER invokes `tmux`.\n")
 	b.WriteString("  - On delivery + ACK, `wait` prints the dequeued notices to stdout and exits `0` (re-arm `wait` when ready for the next wake); on timeout it exits `124` without mutating the queue.\n")
-	b.WriteString("- **Tier 2 (Fallback for bare TUIs without a live `wait` subscriber)**: Checks the Empty-Input Draft Guard (`>` / `❯` / `›`) via `CapturePane`, defers if human draft text or active generation is present, and pastes coalesced payloads atomically via `tmux load-buffer` + `tmux paste-buffer -d -p` (never char-by-char `send-keys -l`).\n")
+	b.WriteString("- **Tier 2 (Fallback for bare TUIs without a live `wait` subscriber)**: Checks the Empty-Input Draft Guard (`>` / `❯` / `›`) via `CaptureScreen`, defers if human draft text or active generation is present, and delivers atomically via the active `interactive_backend` (`tmux load-buffer`/`paste-buffer -d -p` on `tmux`, or direct PTY bracketed paste `\\x1b[200~...\\x1b[201~` + `\\r` on `native`).\n")
+	b.WriteString("- **Interactive Terminal Backend Toggle (`tmux` vs `native` PTY Multiplexer)**:\n")
+	b.WriteString("  - Flip global default: `archon-sanctuary features set interactive_backend native` (or `tmux`)\n")
+	b.WriteString("  - Per-command override: `--interactive-backend native|tmux` on `start`, `switch-mode`, and `attach`\n")
+	b.WriteString("  - Attach to a `native` PTY session (preserves native terminal scrollback, `SIGWINCH` resize, clean `Ctrl-] d` detach, works over `host.sock` & TLS 1.3): `archon-sanctuary attach --execution " + execID + "`\n")
 	b.WriteString("- **Priority & Urgent Preemption (`--urgent` / `--interrupt`)**:\n")
 	b.WriteString("  - Front-of-queue + immediate `wait` wakeup: `archon-sanctuary enqueue --execution <id> --urgent --prompt \"<message>\"`\n")
 	b.WriteString("  - Preempt a runaway busy turn (`URGENT STOP`): `archon-sanctuary enqueue --execution <id> --urgent --interrupt --prompt \"URGENT STOP: <reason>\"`\n\n")

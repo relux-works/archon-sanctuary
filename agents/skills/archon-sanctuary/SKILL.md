@@ -24,14 +24,19 @@ archon-sanctuary guide
 ```bash
 archon-sanctuary list
 archon-sanctuary status --execution <id>
+archon-sanctuary inspect --execution <id>
+archon-sanctuary features list | get <key> | set interactive_backend native|tmux
 archon-sanctuary wait --execution <id> --timeout 30m --format text
 archon-sanctuary send --execution <id> --prompt "<arbitrary prompt>" [--urgent] [--interrupt]
-archon-sanctuary switch-mode --execution <id> --mode interactive
-archon-sanctuary attach --execution <id>
+archon-sanctuary switch-mode --execution <id> --mode interactive [--interactive-backend native|tmux]
+archon-sanctuary attach --execution <id> [--interactive-backend native|tmux] [--detach-key ctrl-]]
 archon-sanctuary rules list | add | test
 ```
 
-- **Tier 1 Reactive Wait (`wait`)**: Interactive sessions can run `archon-sanctuary wait --execution <id> --timeout 30m --format text` as a background task to receive notices/WakeHooks out-of-band over `host.sock` with atomic ACK and zero TUI input-box intrusion (exits `0` on delivery, `124` on timeout). Without a live `wait` subscriber, Sanctuary falls back to Tier 2 (Empty-Input Draft Guard + atomic `tmux load-buffer` / `paste-buffer -d -p`).
+- **Interactive Backend Toggle (`tmux` vs `native` PTY Multiplexer)**:
+  - Toggle default globally: `archon-sanctuary features set interactive_backend native` (or `tmux`; default is `tmux`), or override per command with `--interactive-backend native|tmux`.
+  - In `native` mode, Sanctuary owns the PTY directly (zero `tmux` dependency), preserves native terminal scrollback and trackpad/mouse-wheel scrolling (no alternate-screen or mouse-to-arrow-key hijack), supports `SIGWINCH` resize and `Ctrl-] d` detach over both `host.sock` and remote TLS 1.3, and runs Tier 2 atomic bracketed paste (`\x1b[200~...\x1b[201~` + `\r`) when no `wait` subscriber is connected.
+- **Tier 1 Reactive Wait (`wait`)**: Interactive sessions can run `archon-sanctuary wait --execution <id> --timeout 30m --format text` as a background task to receive notices/WakeHooks out-of-band over `host.sock` with atomic ACK and zero TUI input-box intrusion (exits `0` on delivery, `124` on timeout). Tier 1 takes strict priority on BOTH `native` and `tmux` backends; without a live `wait` subscriber, Sanctuary falls back to Tier 2 (Empty-Input Draft Guard + atomic paste).
 - **Urgent Preemption (`--urgent` / `--interrupt`)**: `--urgent` prioritizes a notice ahead of normal queued backlog and wakes `wait` subscribers immediately; `--interrupt` additionally preempts runaway headless turn descendants (`URGENT STOP`).
 
 ## 3. Two-Tier Fleet Model Hierarchy & Per-Session `ANTIGRAVITY_APP_DATA_DIR` Isolation

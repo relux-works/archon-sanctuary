@@ -15,21 +15,24 @@ import (
 )
 
 type Request struct {
-	Op            ControlOperation    `json:"op"`
-	Execution     string              `json:"execution"`
-	Epoch         uint64              `json:"epoch"`
-	Notice        Notice              `json:"notice,omitempty"`
-	Offset        int                 `json:"offset,omitempty"`
-	Goal          *GoalControl        `json:"goal,omitempty"`
-	Hook          *WakeHook           `json:"hook,omitempty"`
-	HookID        string              `json:"hook_id,omitempty"`
-	Reminder      *Reminder           `json:"reminder,omitempty"`
-	RemID         string              `json:"reminder_id,omitempty"`
-	ModelCtrl     *ModelSwitchControl `json:"model_ctrl,omitempty"`
-	Mode          string              `json:"mode,omitempty"`
-	SelfToken     string              `json:"self_token,omitempty"`
-	Reason        string              `json:"reason,omitempty"`
-	WaitTimeoutMs int64               `json:"wait_timeout_ms,omitempty"`
+	Op                 ControlOperation    `json:"op"`
+	Execution          string              `json:"execution"`
+	Epoch              uint64              `json:"epoch"`
+	Notice             Notice              `json:"notice,omitempty"`
+	Offset             int                 `json:"offset,omitempty"`
+	Goal               *GoalControl        `json:"goal,omitempty"`
+	Hook               *WakeHook           `json:"hook,omitempty"`
+	HookID             string              `json:"hook_id,omitempty"`
+	Reminder           *Reminder           `json:"reminder,omitempty"`
+	RemID              string              `json:"reminder_id,omitempty"`
+	ModelCtrl          *ModelSwitchControl `json:"model_ctrl,omitempty"`
+	Mode               string              `json:"mode,omitempty"`
+	InteractiveBackend string              `json:"interactive_backend,omitempty"`
+	SelfToken          string              `json:"self_token,omitempty"`
+	Reason             string              `json:"reason,omitempty"`
+	WaitTimeoutMs      int64               `json:"wait_timeout_ms,omitempty"`
+	AttachRows         uint16              `json:"attach_rows,omitempty"`
+	AttachCols         uint16              `json:"attach_cols,omitempty"`
 }
 
 type Response struct {
@@ -91,11 +94,12 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 				if len(st.Reminders) > 0 {
 					host.StepReminders(ctx, time.Now(), "")
 				}
-				if st.Mode == ModeInteractive && st.TmuxSession != "" && !st.StopRequested && !st.SecurityStopped {
+				if st.Mode == ModeInteractive && !st.StopRequested && !st.SecurityStopped && (st.InteractiveBackend == BackendNative || st.TmuxSession != "") {
 					_, _ = host.FlushInteractiveQueue(ctx)
 					cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-					if pane, err := host.tmuxDriver().CapturePane(cctx, st.TmuxSession); err == nil && pane != "" {
-						if ready, reason := IsTmuxInputReady(pane); ready {
+					sessID := host.InteractiveSessionID()
+					if pane, err := host.InteractiveBackend().CaptureScreen(cctx, sessID); err == nil && pane != "" {
+						if ready, reason := IsInputReady(pane); ready {
 							win := ExtractActiveStatusWindow(pane)
 							if win != "" && win != lastUnstuckWindow {
 								lastUnstuckWindow = win
@@ -162,6 +166,11 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 				serveWaitConn(ctx, conn, reader, timeout, host, request)
 				return
 			}
+			if request.Op == AttachOp {
+				releaseSlot()
+				serveAttachConn(ctx, conn, reader, timeout, host, request)
+				return
+			}
 			localipc.Write(conn, execute(ctx, timeout, host, request))
 		}()
 	}
@@ -198,10 +207,11 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 		if notice.Interrupt {
 			notice.Urgent = true
 		}
-		if (state.Mode == ModeInteractive && state.TmuxSession != "") || host.HasWaitSubscribers() {
-			if notice.Interrupt && !state.Frozen && !host.HasWaitSubscribers() && state.TmuxSession != "" {
+		interactiveActive := state.Mode == ModeInteractive && (state.InteractiveBackend == BackendNative || state.TmuxSession != "")
+		if interactiveActive || host.HasWaitSubscribers() {
+			if notice.Interrupt && !state.Frozen && !host.HasWaitSubscribers() && interactiveActive {
 				cctx, cancel := context.WithTimeout(ctx, timeout)
-				_ = host.tmuxDriver().SendKeys(cctx, state.TmuxSession, "<Esc>")
+				_ = host.InteractiveBackend().SendKeys(cctx, host.InteractiveSessionID(), "<Esc>")
 				cancel()
 			}
 			_, err = host.EnqueueInteractiveWithPriority(ctx, "enqueue:"+notice.ID, notice.effectivePrompt(), notice.Urgent)
@@ -259,7 +269,7 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 	case SwitchModeOp:
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		_, err = host.SwitchMode(callCtx, request.Mode)
+		_, err = host.SwitchModeWithBackend(callCtx, request.Mode, request.InteractiveBackend)
 	case HookAddOp:
 		if request.Hook == nil {
 			err = errors.New("invalid_wake_hook")

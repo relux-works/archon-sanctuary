@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -484,20 +486,149 @@ func hooksCmd(args []string) {
 	}
 }
 
+func featuresCmd(args []string) {
+	if len(args) == 0 {
+		fail("usage: archon-sanctuary features list|get|set [--home <dir>] [key [value]]", 2)
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("features "+sub, flag.ExitOnError)
+	var homeDir string
+	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
+	flags.Parse(args[1:])
+	rest := flags.Args()
+	switch sub {
+	case "list":
+		if len(rest) != 0 {
+			fail("unexpected_arguments", 2)
+		}
+		cfg, err := sessionhost.LoadGlobalConfig(homeDir)
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"code":     "ok",
+			"features": cfg.Features,
+		})
+	case "get":
+		if len(rest) != 1 {
+			fail("usage: archon-sanctuary features get [--home <dir>] <key>", 2)
+		}
+		cfg, err := sessionhost.LoadGlobalConfig(homeDir)
+		if err != nil {
+			fail(err.Error(), 1)
+		}
+		val, err := sessionhost.GetGlobalFeature(cfg, rest[0])
+		if err != nil {
+			fail(err.Error(), 2)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"code":  "ok",
+			"key":   rest[0],
+			"value": val,
+		})
+	case "set":
+		if len(rest) != 2 {
+			fail("usage: archon-sanctuary features set [--home <dir>] <key> <value>", 2)
+		}
+		cfg, err := sessionhost.SetGlobalFeature(homeDir, rest[0], rest[1])
+		if err != nil {
+			fail(err.Error(), 2)
+		}
+		val, _ := sessionhost.GetGlobalFeature(cfg, rest[0])
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"code":     "ok",
+			"key":      rest[0],
+			"value":    val,
+			"features": cfg.Features,
+		})
+	default:
+		fail("unknown_features_subcommand", 2)
+	}
+}
+
+func inspectCmd(args []string) {
+	flags := flag.NewFlagSet("inspect", flag.ExitOnError)
+	var homeDir, execution, socket, remoteAddr, identityPath string
+	var timeout time.Duration
+	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
+	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.StringVar(&remoteAddr, "remote", "", "remote TLS 1.3 host:port")
+	flags.StringVar(&identityPath, "identity", "", "Ed25519 private key path for remote TLS")
+	flags.DurationVar(&timeout, "timeout", 5*time.Second, "explicit request deadline")
+	flags.Parse(args)
+	socket = resolveSocket(homeDir, execution, socket)
+	if flags.NArg() != 0 || (socket == "" && remoteAddr == "") || timeout <= 0 || timeout > time.Minute {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var (
+		resp sessionhost.Response
+		err  error
+	)
+	if remoteAddr != "" {
+		priv, lerr := sessionhost.LoadEd25519Identity(identityPath)
+		if lerr != nil {
+			fail(lerr.Error(), 1)
+		}
+		resp, err = sessionhost.CallTLS(ctx, remoteAddr, priv, sessionhost.Request{Op: "status"})
+	} else {
+		resp, err = sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+	}
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	st := resp.State
+	iback := st.InteractiveBackend
+	if iback == "" {
+		iback = sessionhost.BackendTmux
+	}
+	out := map[string]any{
+		"code":                      resp.Code,
+		"execution":                 st.Execution,
+		"mode":                      st.Mode,
+		"interactive_backend":       iback,
+		"tmux_session":              st.TmuxSession,
+		"native_session":            st.NativeSession,
+		"access_mode":               st.AccessMode,
+		"runner_pid":                st.RunnerPID,
+		"wait_subscribers":          st.WaitSubscribers,
+		"pending_interactive_count": len(st.PendingInteractive),
+		"frozen":                    st.Frozen,
+		"features":                  st.Features,
+		"state":                     st,
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+	if resp.Code != "ok" {
+		os.Exit(1)
+	}
+}
+
 func switchModeCmd(args []string) {
 	flags := flag.NewFlagSet("switch-mode", flag.ExitOnError)
-	var homeDir, execution, socket, mode string
+	var homeDir, execution, socket, mode, interactiveBackend string
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.StringVar(&mode, "mode", "", "target mode: headless or interactive")
+	flags.StringVar(&interactiveBackend, "interactive-backend", "", "optional interactive backend override: tmux or native")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	flags.Parse(args)
 	socket = resolveSocket(homeDir, execution, socket)
 	if socket == "" || (mode != sessionhost.ModeHeadless && mode != sessionhost.ModeInteractive) {
 		fail("invalid_request", 2)
+	}
+	if interactiveBackend != "" {
+		var err error
+		interactiveBackend, err = sessionhost.ValidInteractiveBackend(interactiveBackend)
+		if err != nil {
+			fail(err.Error(), 2)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -505,7 +636,13 @@ func switchModeCmd(args []string) {
 	if err != nil {
 		fail(err.Error(), 1)
 	}
-	resp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: sessionhost.SwitchModeOp, Execution: statusResp.State.Execution, Epoch: statusResp.State.Epoch, Mode: mode})
+	resp, err := sessionhost.Call(ctx, socket, sessionhost.Request{
+		Op:                 sessionhost.SwitchModeOp,
+		Execution:          statusResp.State.Execution,
+		Epoch:              statusResp.State.Epoch,
+		Mode:               mode,
+		InteractiveBackend: interactiveBackend,
+	})
 	if err != nil {
 		fail(err.Error(), 1)
 	}
@@ -517,19 +654,42 @@ func switchModeCmd(args []string) {
 
 func attachCmd(args []string) {
 	flags := flag.NewFlagSet("attach", flag.ExitOnError)
-	var homeDir, execution, socket string
+	var homeDir, execution, socket, remoteAddr, identityPath, interactiveBackend, detachKey string
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.StringVar(&remoteAddr, "remote", "", "remote TLS 1.3 host:port")
+	flags.StringVar(&identityPath, "identity", "", "Ed25519 private key path for remote TLS")
+	flags.StringVar(&interactiveBackend, "interactive-backend", "", "interactive backend override: tmux or native")
+	flags.StringVar(&detachKey, "detach-key", "ctrl-]", "detach prefix key (followed by 'd'): ctrl-], ctrl-b, ctrl-a, ctrl-\\, or none")
 	flags.Parse(args)
 	socket = resolveSocket(homeDir, execution, socket)
-	if socket == "" {
+	if socket == "" && remoteAddr == "" {
 		fail("invalid_request", 2)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	statusResp, err := sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
-	cancel()
+	globalCfg, gerr := sessionhost.LoadGlobalConfig(homeDir)
+	if gerr != nil {
+		fail(gerr.Error(), 2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var (
+		statusResp sessionhost.Response
+		err        error
+	)
+	if remoteAddr != "" {
+		priv, lerr := sessionhost.LoadEd25519Identity(identityPath)
+		cancel()
+		if lerr != nil {
+			fail(lerr.Error(), 1)
+		}
+		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+		statusResp, err = sessionhost.CallTLS(cctx, remoteAddr, priv, sessionhost.Request{Op: "status"})
+		ccancel()
+	} else {
+		statusResp, err = sessionhost.Call(ctx, socket, sessionhost.Request{Op: "status"})
+		cancel()
+	}
 	if err != nil {
 		fail(err.Error(), 1)
 	}
@@ -537,13 +697,113 @@ func attachCmd(args []string) {
 	if st.AccessMode == sessionhost.AccessLocked || (st.Features != nil && !st.Features.ExternalAttach) {
 		fail(sessionhost.ErrAccessLocked.Error(), 1)
 	}
-	tmuxName := st.TmuxSession
-	if tmuxName == "" {
-		tmuxName = "curator-" + st.Execution
+	backendName, berr := sessionhost.ResolveInteractiveBackend(interactiveBackend, st.InteractiveBackend, globalCfg.Features.InteractiveBackend)
+	if berr != nil {
+		fail(berr.Error(), 2)
 	}
-	if err := sessionhost.AttachTmuxInteractive(tmuxName); err != nil {
+	if backendName == sessionhost.BackendTmux {
+		if remoteAddr != "" {
+			fail("tmux_remote_attach_unsupported", 2)
+		}
+		tmuxName := st.TmuxSession
+		if tmuxName == "" {
+			tmuxName = "curator-" + st.Execution
+		}
+		if err := sessionhost.AttachTmuxInteractive(tmuxName); err != nil {
+			fail(err.Error(), 1)
+		}
+		return
+	}
+
+	prefix, enabled, derr := sessionhost.ParseDetachKey(detachKey)
+	if derr != nil {
+		fail(derr.Error(), 2)
+	}
+	streamCtx, streamCancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer streamCancel()
+
+	var conn net.Conn
+	if remoteAddr != "" {
+		priv, lerr := sessionhost.LoadEd25519Identity(identityPath)
+		if lerr != nil {
+			fail(lerr.Error(), 1)
+		}
+		conn, err = sessionhost.DialAttachTLS(streamCtx, remoteAddr, priv)
+	} else {
+		conn, err = sessionhost.DialAttachUnix(streamCtx, socket)
+	}
+	if err != nil {
 		fail(err.Error(), 1)
 	}
+
+	attachErr := runNativeAttach(streamCtx, conn, st.Execution, detachKey, prefix, enabled)
+	if errors.Is(attachErr, sessionhost.ErrAttachDetached) {
+		return
+	}
+	if attachErr != nil {
+		fail(attachErr.Error(), 1)
+	}
+}
+
+func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey string, prefix byte, enabled bool) error {
+	stdinFD := os.Stdin.Fd()
+	isTTY := sessionhost.IsTerminal(stdinFD)
+	initSize := sessionhost.WinSize{Rows: 24, Cols: 80}
+	if isTTY {
+		if r, c, werr := sessionhost.GetWinSize(stdinFD); werr == nil && r > 0 && c > 0 {
+			initSize = sessionhost.WinSize{Rows: r, Cols: c}
+		}
+		if enabled {
+			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native). Detach: %s then d (%s twice sends literal).\r\n", execution, detachKey, detachKey)
+		} else {
+			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, detach key disabled).\r\n", execution)
+		}
+		saved, rerr := sessionhost.MakeRaw(stdinFD)
+		if rerr != nil {
+			_ = conn.Close()
+			return rerr
+		}
+		defer func() {
+			_ = sessionhost.RestoreTerm(stdinFD, saved)
+		}()
+	}
+
+	resizeCh := make(chan sessionhost.WinSize, 4)
+	if isTTY {
+		sigWinch := make(chan os.Signal, 4)
+		signal.Notify(sigWinch, syscall.SIGWINCH)
+		defer signal.Stop(sigWinch)
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-sigWinch:
+					if r, c, werr := sessionhost.GetWinSize(stdinFD); werr == nil && r > 0 && c > 0 {
+						select {
+						case resizeCh <- sessionhost.WinSize{Rows: r, Cols: c}:
+						default:
+						}
+					}
+				}
+			}
+		}()
+	}
+
+	attachErr := sessionhost.AttachNativeStream(
+		ctx,
+		conn,
+		execution,
+		initSize,
+		os.Stdin,
+		os.Stdout,
+		resizeCh,
+		sessionhost.NewDetachFilter(prefix, enabled),
+	)
+	if errors.Is(attachErr, sessionhost.ErrAttachDetached) && isTTY {
+		fmt.Fprintf(os.Stderr, "\r\n[archon-sanctuary] Detached from %s (session still running).\r\n", execution)
+	}
+	return attachErr
 }
 
 func superviseDaemon(homeDir, accessMode, _, _ string) int {

@@ -276,10 +276,9 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 
 	if shouldNudge && prompt != "" {
 		h.mu.Lock()
-		mode := h.state.Mode
-		tmuxSess := h.state.TmuxSession
+		interactiveActive := h.isInteractiveActiveLocked()
 		h.mu.Unlock()
-		if (mode == ModeInteractive && tmuxSess != "") || h.HasWaitSubscribers() {
+		if interactiveActive || h.HasWaitSubscribers() {
 			_, err := h.EnqueueInteractive(ctx, "goal", prompt)
 			return err == nil, st, err
 		}
@@ -323,7 +322,10 @@ func (h *Host) EvaluateUnstuckWithMode(text string, onlyModal bool) (unstuck.Mat
 			}
 		}
 	}
-	mode := h.state.Mode
+	interactiveActive := h.isInteractiveActiveLocked()
+	backendName := h.effectiveInteractiveBackendLocked()
+	backend := h.interactiveBackendLocked()
+	sessID := h.interactiveSessionIDForLocked(backendName)
 	tmuxSess := h.state.TmuxSession
 	execID := h.state.Execution
 	h.mu.Unlock()
@@ -351,14 +353,14 @@ func (h *Host) EvaluateUnstuckWithMode(text string, onlyModal bool) (unstuck.Mat
 	defer cancel()
 
 	if !res.Exhausted && res.Action != unstuck.ActionNotifySupervisor {
-		if mode == ModeInteractive && tmuxSess != "" {
+		if interactiveActive {
 			if res.Action == unstuck.ActionKeys {
-				// Modal dialogs hide the normal input prompt, so send keys directly to tmux
+				// Modal dialogs hide the normal input prompt, so send keys directly to the interactive backend
 				keyPayload := res.Payload
 				if !strings.HasSuffix(keyPayload, "\n") && !strings.HasSuffix(keyPayload, ">") {
 					keyPayload += "\n"
 				}
-				_ = h.tmuxDriver().SendKeys(ctx, tmuxSess, keyPayload)
+				_ = backend.SendKeys(ctx, sessID, keyPayload)
 			} else {
 				_, _ = h.EnqueueInteractive(ctx, "unstuck:"+res.RuleID, strings.TrimSuffix(res.Payload, "\n"))
 			}

@@ -126,11 +126,12 @@ type State struct {
 	Notification    *notificationJournal `json:"notification,omitempty"`
 	DebugAttach     bool                 `json:"debug_attach,omitempty"`
 	Debug           *debugMetadata       `json:"debug,omitempty"`
-	Mode            string               `json:"mode,omitempty"`
-	AccessMode      string               `json:"access_mode,omitempty"`
-	Features        *Features            `json:"features,omitempty"`
-	TmuxSession     string               `json:"tmux_session,omitempty"`
-	NativeSession   string               `json:"native_session,omitempty"`
+	Mode               string               `json:"mode,omitempty"`
+	AccessMode         string               `json:"access_mode,omitempty"`
+	Features           *Features            `json:"features,omitempty"`
+	InteractiveBackend string               `json:"interactive_backend,omitempty"`
+	TmuxSession        string               `json:"tmux_session,omitempty"`
+	NativeSession      string               `json:"native_session,omitempty"`
 	Goal            *goal.Status         `json:"goal,omitempty"`
 	UnstuckEvents   []UnstuckEvent       `json:"unstuck_events,omitempty"`
 	WakeHooks          []WakeHook             `json:"wake_hooks,omitempty"`
@@ -162,11 +163,13 @@ type Config struct {
 	Mode               string
 	AccessMode         string
 	Features           *Features
+	InteractiveBackend string
 	SelfToken          string
 	TmuxSession        string
 	UnstuckRulesPath   string
 	AuthorizedKeysPath string
 	Tmux               TmuxDriver
+	Backend            InteractiveBackend
 	Selection          Selection
 	Adapter            Adapter
 	IOTimeout          time.Duration
@@ -219,6 +222,7 @@ type Host struct {
 	headlessRunnerWatermark int
 	headlessLogPath         string
 	headlessLogWatermark    int64
+	backend                 InteractiveBackend
 }
 
 func validNotice(n Notice) bool {
@@ -262,6 +266,22 @@ func digestNoticeMode(n Notice, s Selection, mode string) string {
 }
 
 func Open(cfg Config) (*Host, error) {
+	if cfg.InteractiveBackend != "" {
+		norm, berr := ValidInteractiveBackend(cfg.InteractiveBackend)
+		if berr != nil {
+			return nil, berr
+		}
+		cfg.InteractiveBackend = norm
+	}
+	if cfg.Features != nil && cfg.Features.InteractiveBackend != "" {
+		norm, berr := ValidInteractiveBackend(cfg.Features.InteractiveBackend)
+		if berr != nil {
+			return nil, berr
+		}
+		fCopy := *cfg.Features
+		fCopy.InteractiveBackend = norm
+		cfg.Features = &fCopy
+	}
 	if cfg.DebugAttach != nil {
 		bit := *cfg.DebugAttach
 		cfg.DebugAttach = &bit
@@ -300,7 +320,7 @@ func Open(cfg Config) (*Host, error) {
 		return nil, errors.New("stored_plan_conflict")
 	}
 	if !exists {
-		state = State{Version: 1, Execution: cfg.Execution, Adapter: name, Selection: cfg.Selection, Fence: "held", InputState: InputUnknown, Mode: cfg.Mode, AccessMode: cfg.AccessMode, TmuxSession: cfg.TmuxSession}
+		state = State{Version: 1, Execution: cfg.Execution, Adapter: name, Selection: cfg.Selection, Fence: "held", InputState: InputUnknown, Mode: cfg.Mode, AccessMode: cfg.AccessMode, InteractiveBackend: cfg.InteractiveBackend, TmuxSession: cfg.TmuxSession}
 		if cfg.Features != nil {
 			f := *cfg.Features
 			if state.AccessMode == AccessLocked {
@@ -325,6 +345,9 @@ func Open(cfg Config) (*Host, error) {
 		}
 		if cfg.AccessMode != "" && state.AccessMode == "" {
 			state.AccessMode = cfg.AccessMode
+		}
+		if cfg.InteractiveBackend != "" {
+			state.InteractiveBackend = cfg.InteractiveBackend
 		}
 		if cfg.Features != nil {
 			f := *cfg.Features
@@ -577,6 +600,7 @@ func (h *Host) Snapshot() State {
 	}
 	pub := debugPublicState(cloneState(h.state), now)
 	pub.WaitSubscribers = h.WaitSubscriberCount()
+	pub.InteractiveBackend = h.effectiveInteractiveBackendLocked()
 	return pub
 }
 
@@ -919,7 +943,11 @@ func (h *Host) Close() error {
 		if h.debug != nil {
 			h.debug.close()
 		}
+		backend := h.backend
 		h.mu.Unlock()
+		if closer, ok := backend.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), h.cfg.IOTimeout)
 		h.client.Call(ctx, runner.Request{Op: "release", Execution: h.cfg.Execution, Epoch: h.state.Epoch})
 		cancel()

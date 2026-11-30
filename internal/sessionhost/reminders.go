@@ -34,10 +34,20 @@ type Reminder struct {
 	Enabled      bool   `json:"enabled"`
 }
 
-// IsTmuxInputReady inspects a captured tmux pane from Antigravity (agy), Claude Code,
+// IsInputReady inspects a captured interactive screen (from either the `native`
+// PTY virtual screen tracker or `tmux` capture-pane) from Antigravity (agy),
+// Claude Code, or Codex TUI and returns true ONLY when:
+//  1. No modal dialog is open.
+//  2. The agent is not currently generating/running a turn.
+//  3. The interactive prompt line (">" / "❯" / "›") is present and has ZERO user-typed draft text.
+func IsInputReady(screen string) (bool, string) {
+	return IsTmuxInputReady(screen)
+}
+
+// IsTmuxInputReady inspects a captured tmux/PTY pane from Antigravity (agy), Claude Code,
 // or Codex TUI and returns true ONLY when:
 //  1. The agent is not currently generating/running a turn ("esc to cancel" / "esc to interrupt").
-//  2. The interactive prompt line (">" or "❯") is present and has ZERO user-typed text.
+//  2. The interactive prompt line (">" or "❯" or "›") is present and has ZERO user-typed text.
 func IsTmuxInputReady(pane string) (bool, string) {
 	if strings.TrimSpace(pane) == "" {
 		return false, "empty_pane"
@@ -302,8 +312,8 @@ func (h *Host) EnqueueInteractiveWithPriority(ctx context.Context, source, promp
 
 // FlushInteractiveQueue delivers PendingInteractive items via Tier 1 out-of-band
 // socket subscribers when >=1 live `wait` subscriber is connected (NEVER invoking
-// tmux), or falls back to Tier 2 (Empty-Input Draft Guard via CapturePane + atomic
-// tmux load-buffer / paste-buffer -d -p) when 0 subscribers are connected.
+// any interactive backend), or falls back to Tier 2 (Empty-Input Draft Guard via
+// CaptureScreen + atomic PasteMessage on `native` or `tmux`) when 0 subscribers are connected.
 func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil {
@@ -319,22 +329,24 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 		h.notifyWaiters()
 		return false, nil
 	}
-	if h.state.Mode != ModeInteractive || h.state.TmuxSession == "" {
+	if !h.isInteractiveActiveLocked() {
 		h.mu.Unlock()
 		return false, nil
 	}
-	tmuxSess := h.state.TmuxSession
+	backendName := h.effectiveInteractiveBackendLocked()
+	backend := h.interactiveBackendLocked()
+	sessID := h.interactiveSessionIDForLocked(backendName)
 	items := slices.Clone(h.state.PendingInteractive)
 	h.mu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	pane, err := h.tmuxDriver().CapturePane(cctx, tmuxSess)
+	screen, err := backend.CaptureScreen(cctx, sessID)
 	if err != nil {
 		return false, err
 	}
-	if strings.TrimSpace(pane) != "" {
-		ready, _ := IsTmuxInputReady(pane)
+	if strings.TrimSpace(screen) != "" {
+		ready, _ := IsInputReady(screen)
 		if !ready {
 			return false, nil
 		}
@@ -351,13 +363,13 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 		}
 		return false, nil
 	}
-	// Re-check Tier 1 before touching tmux: if a wait subscriber connected while
-	// CapturePane was running, hand off to Tier 1 without pasting into tmux.
+	// Re-check Tier 1 before touching any terminal backend: if a wait subscriber
+	// connected while CaptureScreen was running, hand off to Tier 1 without pasting.
 	if h.HasWaitSubscribers() {
 		h.notifyWaiters()
 		return false, nil
 	}
-	if err := deliverTmuxMessage(cctx, h.tmuxDriver(), tmuxSess, items[0].ID, combined); err != nil {
+	if err := backend.PasteMessage(cctx, sessID, items[0].ID, combined); err != nil {
 		return false, err
 	}
 
@@ -491,8 +503,7 @@ func (h *Host) StepReminders(ctx context.Context, now time.Time, triggerEvent st
 		h.mu.Unlock()
 		return 0
 	}
-	mode := h.state.Mode
-	tmuxSess := h.state.TmuxSession
+	interactiveActive := h.isInteractiveActiveLocked()
 	next := cloneState(h.state)
 	var fired []Reminder
 	var kept []Reminder
@@ -530,7 +541,7 @@ func (h *Host) StepReminders(ctx context.Context, now time.Time, triggerEvent st
 	h.mu.Unlock()
 
 	for _, r := range fired {
-		if (mode == ModeInteractive && tmuxSess != "") || h.HasWaitSubscribers() {
+		if interactiveActive || h.HasWaitSubscribers() {
 			_, _ = h.EnqueueInteractive(ctx, "reminder:"+r.ID, r.Prompt)
 		} else {
 			noticeID := fmt.Sprintf("rem-%s-%d-%d", r.ID, r.FiredCount, now.UnixNano())

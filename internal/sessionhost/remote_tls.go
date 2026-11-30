@@ -224,8 +224,13 @@ func ServeTLS(ctx context.Context, listener net.Listener, host *Host, authorized
 			defer wg.Done()
 			defer c.Close()
 			c.SetDeadline(time.Now().Add(timeout))
+			reader := bufio.NewReaderSize(c, localipc.MaxFrame)
 			var request Request
-			if err := localipc.Read(bufio.NewReaderSize(c, localipc.MaxFrame), &request); err != nil {
+			if err := localipc.Read(reader, &request); err != nil {
+				return
+			}
+			if request.Op == AttachOp {
+				serveAttachConn(ctx, c, reader, timeout, host, request)
 				return
 			}
 			_ = localipc.Write(c, execute(ctx, timeout, host, request))

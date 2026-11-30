@@ -43,7 +43,10 @@ func (h *Host) Freeze(ctx context.Context, reason string) ([]int, error) {
 	}
 	execID := h.state.Execution
 	rSock := h.cfg.Socket
-	tmuxSess := h.state.TmuxSession
+	interactiveActive := h.isInteractiveActiveLocked()
+	backendName := h.effectiveInteractiveBackendLocked()
+	backend := h.interactiveBackendLocked()
+	sessID := h.interactiveSessionIDForLocked(backendName)
 
 	// 1. Immediately mark Frozen = true and hold fence BEFORE sending SIGSTOP
 	// so h.loop(), StepReminders, and StepGoal never write to a stopped runner.
@@ -71,8 +74,8 @@ func (h *Host) Freeze(ctx context.Context, reason string) ([]int, error) {
 			_ = rc.Close()
 		}
 	}
-	if pid == 0 && tmuxSess != "" {
-		pid = resolveTmuxPanePID(ctx, tmuxSess)
+	if pid == 0 && interactiveActive {
+		pid = backend.ProcessPID(ctx, sessID)
 	}
 
 	selfPID := os.Getpid()
@@ -127,8 +130,7 @@ func (h *Host) Unfreeze(ctx context.Context) ([]int, error) {
 	}
 	recorded := slices.Clone(h.state.FrozenPIDs)
 	preFence := h.state.PreFreezeFence
-	mode := h.state.Mode
-	tmuxSess := h.state.TmuxSession
+	interactiveActive := h.isInteractiveActiveLocked()
 	h.mu.Unlock()
 
 	selfPID := os.Getpid()
@@ -174,7 +176,7 @@ func (h *Host) Unfreeze(ctx context.Context) ([]int, error) {
 
 	h.wake()
 	h.notifyWaiters()
-	if mode == ModeInteractive && tmuxSess != "" {
+	if interactiveActive {
 		_, _ = h.FlushInteractiveQueue(ctx)
 	}
 	return resumed, nil
