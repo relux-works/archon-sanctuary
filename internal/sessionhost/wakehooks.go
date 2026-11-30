@@ -99,6 +99,7 @@ func (h *Host) EnsureAutoSupervisorHook(parentExec string) (WakeHook, bool) {
 		Events:          []string{WakeEventInterventionNeeded, WakeEventUnstuck, WakeEventGoalStalled, WakeEventGoalCompleted, WakeEventQuiescent},
 		TargetExecution: parentExec,
 		Once:            false,
+		LastTriggerKey:  "quiescent-seq-0",
 	})
 	if err != nil {
 		return WakeHook{}, false

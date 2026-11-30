@@ -269,7 +269,7 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 		} else if st.CurrentIndex > prevIdx {
 			h.FireWakeHooks(ctx, WakeEventGoalStep, fmt.Sprintf("goal-step-%s-%d", st.Spec.ID, st.CurrentIndex), st.Spec.Objective)
 		}
-		if idle && st.ActiveBackgroundWork == 0 && !shouldNudge {
+		if idle && st.ActiveBackgroundWork == 0 && !shouldNudge && st.LastReason != "waiting_grace_period" {
 			h.FireWakeHooks(ctx, WakeEventQuiescent, fmt.Sprintf("quiescent-goal-%s-step-%d", st.Spec.ID, st.CurrentIndex), "quiescent")
 		}
 	}
