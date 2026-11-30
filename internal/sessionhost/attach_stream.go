@@ -219,7 +219,7 @@ func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution
 	}
 	reader := bufio.NewReaderSize(conn, localipc.MaxFrame)
 	var resp Response
-	if err := localipc.Read(reader, &resp); err != nil {
+	if err := localipc.ReadCompat(reader, &resp); err != nil {
 		return errors.New("host_response_unknown")
 	}
 	if resp.Code != "ok" {
@@ -241,7 +241,7 @@ func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution
 		}
 		for {
 			var frame AttachFrame
-			if rerr := localipc.Read(reader, &frame); rerr != nil {
+			if rerr := localipc.ReadCompat(reader, &frame); rerr != nil {
 				flushOut()
 				if streamCtx.Err() != nil {
 					errCh <- nil

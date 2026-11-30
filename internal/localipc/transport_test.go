@@ -44,6 +44,42 @@ func TestFrames(t *testing.T) {
 	}
 }
 
+// Forward-compatible decoding ignores unknown additive fields from newer peers
+// while preserving the byte cap, single-object rule, and malformed-JSON refusal.
+func TestFramesCompat(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		valid bool
+		want  string
+	}{
+		{"known only", "{\"name\":\"fixture\"}\n", true, "fixture"},
+		{"additive top-level and nested fields", "{\"name\":\"fixture\",\"extra\":1,\"nested\":{\"a\":[1,2]}}\n", true, "fixture"},
+		{"trailing second object rejected", "{\"name\":\"fixture\"} {}\n", false, ""},
+		{"truncated json rejected", "{\"name\":\n", false, ""},
+		{"oversized frame rejected", strings.Repeat("x", MaxFrame+1), false, ""},
+	} {
+		var value struct {
+			Name string `json:"name"`
+		}
+		err := DecodeCompat(strings.NewReader(tc.input), &value)
+		if (err == nil) != tc.valid {
+			t.Fatalf("%s: validity mismatch: %v", tc.name, err)
+		}
+		if tc.valid && value.Name != tc.want {
+			t.Fatalf("%s: decoded %q, want %q", tc.name, value.Name, tc.want)
+		}
+	}
+
+	raw := "{\"name\":\"newer\",\"wait_subscribers\":2,\"future_obj\":{\"k\":\"v\"}}\n"
+	var got struct {
+		Name string `json:"name"`
+	}
+	if err := ReadCompat(bufio.NewReaderSize(strings.NewReader(raw), MaxFrame), &got); err != nil || got.Name != "newer" {
+		t.Fatalf("ReadCompat: err=%v got=%+v", err, got)
+	}
+}
+
 // The real local Unix socket returns the current kernel UID on this platform;
 // this proves OS-user authentication only, not hostile same-UID isolation.
 func TestPeerUIDAndPrivateEndpoint(t *testing.T) {

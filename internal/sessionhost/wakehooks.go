@@ -4,15 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
 )
+
+var (
+	wakeLogMu     sync.Mutex
+	wakeLogOutput io.Writer = os.Stderr
+)
+
+// SetWakeHookLogOutput redirects WakeHook delivery diagnostics (defaulting to
+// os.Stderr / host.log) and returns a restore function.
+func SetWakeHookLogOutput(w io.Writer) func() {
+	wakeLogMu.Lock()
+	prev := wakeLogOutput
+	if w == nil {
+		wakeLogOutput = os.Stderr
+	} else {
+		wakeLogOutput = w
+	}
+	wakeLogMu.Unlock()
+	return func() {
+		wakeLogMu.Lock()
+		wakeLogOutput = prev
+		wakeLogMu.Unlock()
+	}
+}
+
+func logWakeHookError(execID, hookID, event, errMsg string) {
+	wakeLogMu.Lock()
+	w := wakeLogOutput
+	wakeLogMu.Unlock()
+	if w == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "[haligward-sanctuary] wakehook delivery failed: execution=%s hook=%s event=%s %s\n", execID, hookID, event, errMsg)
+}
 
 const (
 	WakeEventQuiescent          = "quiescent"
@@ -26,16 +61,17 @@ const (
 // WakeHook defines a local supervisor wake subscription evaluated on the same
 // quiescence criteria as GoalChain progression (no HTTP webhooks required).
 type WakeHook struct {
-	ID              string   `json:"id"`
-	Events          []string `json:"events,omitempty"`
-	TargetExecution string   `json:"target_execution,omitempty"`
-	TmuxSession     string   `json:"tmux_session,omitempty"`
-	Command         string   `json:"command,omitempty"`
-	PromptTemplate  string   `json:"prompt_template,omitempty"`
-	Once            bool     `json:"once,omitempty"`
-	FiredCount      int      `json:"fired_count"`
-	LastFiredAt     string   `json:"last_fired_at,omitempty"`
-	LastTriggerKey  string   `json:"last_trigger_key,omitempty"`
+	ID                string   `json:"id"`
+	Events            []string `json:"events,omitempty"`
+	TargetExecution   string   `json:"target_execution,omitempty"`
+	TmuxSession       string   `json:"tmux_session,omitempty"`
+	Command           string   `json:"command,omitempty"`
+	PromptTemplate    string   `json:"prompt_template,omitempty"`
+	Once              bool     `json:"once,omitempty"`
+	FiredCount        int      `json:"fired_count"`
+	LastFiredAt       string   `json:"last_fired_at,omitempty"`
+	LastTriggerKey    string   `json:"last_trigger_key,omitempty"`
+	LastDeliveryError string   `json:"last_delivery_error,omitempty"`
 }
 
 func (w WakeHook) matchesEvent(ev string) bool {
@@ -225,6 +261,7 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 	_ = h.persistLocked(next)
 	h.mu.Unlock()
 
+	deliveryResults := make(map[string]string, len(toFire))
 	for _, wh := range toFire {
 		msg := wh.PromptTemplate
 		if msg == "" {
@@ -233,6 +270,7 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 		} else if (event == WakeEventInterventionNeeded || event == WakeEventUnstuck) && detail != "" && !strings.Contains(msg, detail) {
 			msg = fmt.Sprintf("%s\n[Sanctuary %s] session=%s %s", msg, event, execID, detail)
 		}
+		var errs []string
 		if wh.TargetExecution != "" {
 			homeDir := ""
 			if h.cfg.StateDir != "" {
@@ -240,14 +278,24 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 			}
 			targetPaths := ResolveSessionPaths(homeDir, wh.TargetExecution, "", "", "")
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			if stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"}); err == nil && stResp.Code == "ok" {
+			stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, err))
+			} else if stResp.Code != "ok" {
+				errs = append(errs, fmt.Sprintf("target_execution=%s status_code=%s", wh.TargetExecution, stResp.Code))
+			} else {
 				noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
-				_, _ = Call(cctx, targetPaths.HostSocket, Request{
+				enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
 					Op:        "enqueue",
 					Execution: stResp.State.Execution,
 					Epoch:     stResp.State.Epoch,
 					Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
 				})
+				if enqErr != nil {
+					errs = append(errs, fmt.Sprintf("target_execution=%s enqueue_error=%v", wh.TargetExecution, enqErr))
+				} else if enqResp.Code != "ok" {
+					errs = append(errs, fmt.Sprintf("target_execution=%s enqueue_code=%s", wh.TargetExecution, enqResp.Code))
+				}
 			}
 			cancel()
 		}
@@ -256,44 +304,59 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 			if h.cfg.StateDir != "" {
 				homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
 			}
+			skipTmux := false
 			if _, err := os.Stat(filepath.Join(homeDir, "frozen-tmux.json")); err == nil {
-				continue
+				skipTmux = true
 			}
-			if _, err := os.Stat(filepath.Join(homeDir, "sessions", wh.TmuxSession, "frozen-fallback.json")); err == nil {
-				continue
+			if !skipTmux {
+				if _, err := os.Stat(filepath.Join(homeDir, "sessions", wh.TmuxSession, "frozen-fallback.json")); err == nil {
+					skipTmux = true
+				}
 			}
-			if wh.TargetExecution == "" {
+			if !skipTmux && wh.TargetExecution == "" {
 				targetPaths := ResolveSessionPaths(homeDir, wh.TmuxSession, "", "", "")
 				cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
 				if err == nil && stResp.Code == "ok" {
 					if stResp.State.Frozen {
-						cancel()
-						continue
+						skipTmux = true
+					} else {
+						noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
+						enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
+							Op:        "enqueue",
+							Execution: stResp.State.Execution,
+							Epoch:     stResp.State.Epoch,
+							Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
+						})
+						if enqErr == nil && enqResp.Code == "ok" {
+							skipTmux = true
+						} else if enqErr != nil {
+							logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_error=%v (falling back to tmux)", wh.TmuxSession, enqErr))
+						} else {
+							logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_code=%s (falling back to tmux)", wh.TmuxSession, enqResp.Code))
+						}
 					}
-					noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
-					if enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
-						Op:        "enqueue",
-						Execution: stResp.State.Execution,
-						Epoch:     stResp.State.Epoch,
-						Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
-					}); enqErr == nil && enqResp.Code == "ok" {
-						cancel()
-						continue
+				} else if err != nil && err.Error() != "host_unavailable" {
+					logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s status_error=%v (falling back to tmux)", wh.TmuxSession, err))
+				}
+				cancel()
+			}
+			if !skipTmux {
+				cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				drv := h.tmuxDriver()
+				pane, perr := drv.CapturePane(cctx, wh.TmuxSession)
+				if perr != nil {
+					errs = append(errs, fmt.Sprintf("tmux_session=%s capture_error=%v", wh.TmuxSession, perr))
+				} else if strings.TrimSpace(pane) == "" || func() bool { r, _ := IsTmuxInputReady(pane); return r }() {
+					flatMsg := strings.Join(strings.Fields(msg), " ")
+					if flatMsg != "" {
+						if derr := deliverTmuxMessage(cctx, drv, wh.TmuxSession, wh.ID, flatMsg); derr != nil {
+							errs = append(errs, fmt.Sprintf("tmux_session=%s deliver_error=%v", wh.TmuxSession, derr))
+						}
 					}
 				}
 				cancel()
 			}
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			drv := h.tmuxDriver()
-			pane, perr := drv.CapturePane(cctx, wh.TmuxSession)
-			if perr == nil && (strings.TrimSpace(pane) == "" || func() bool { r, _ := IsTmuxInputReady(pane); return r }()) {
-				flatMsg := strings.Join(strings.Fields(msg), " ")
-				if flatMsg != "" {
-					_ = deliverTmuxMessage(cctx, drv, wh.TmuxSession, wh.ID, flatMsg)
-				}
-			}
-			cancel()
 		}
 		if wh.Command != "" {
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -309,9 +372,42 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 					prefix+"MESSAGE="+msg,
 				)
 			}
-			_ = cmd.Run()
+			if cerr := cmd.Run(); cerr != nil {
+				errs = append(errs, fmt.Sprintf("command_error=%v", cerr))
+			}
 			cancel()
 		}
+		errSummary := strings.Join(errs, "; ")
+		if len(errSummary) > 256 {
+			errSummary = errSummary[:256]
+		}
+		if errSummary != "" {
+			logWakeHookError(execID, wh.ID, event, errSummary)
+		}
+		deliveryResults[wh.ID] = errSummary
 	}
+	h.recordWakeHookDeliveryErrors(deliveryResults)
 	return len(toFire)
+}
+
+func (h *Host) recordWakeHookDeliveryErrors(results map[string]string) {
+	if len(results) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx.Err() != nil || h.err != nil {
+		return
+	}
+	changed := false
+	next := cloneState(h.state)
+	for i := range next.WakeHooks {
+		if errText, ok := results[next.WakeHooks[i].ID]; ok && next.WakeHooks[i].LastDeliveryError != errText {
+			next.WakeHooks[i].LastDeliveryError = errText
+			changed = true
+		}
+	}
+	if changed {
+		_ = h.persistLocked(next)
+	}
 }

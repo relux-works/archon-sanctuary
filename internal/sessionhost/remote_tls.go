@@ -267,7 +267,7 @@ func CallTLS(ctx context.Context, addr string, clientPriv ed25519.PrivateKey, re
 		return Response{}, errors.New("remote_request_failed")
 	}
 	var response Response
-	if err := localipc.Read(bufio.NewReaderSize(conn, localipc.MaxFrame), &response); err != nil {
+	if err := localipc.ReadCompat(bufio.NewReaderSize(conn, localipc.MaxFrame), &response); err != nil {
 		return Response{}, errors.New("remote_response_failed")
 	}
 	return response, nil

@@ -1,15 +1,20 @@
 package sessionhost_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -180,5 +185,265 @@ func TestSupervisorInterventionSubscriptionOnRefusalAndModalDialog(t *testing.T)
 	}
 	if onceRaw, err := os.ReadFile(onceFile); err != nil || strings.Count(string(onceRaw), "1\n") != 1 {
 		t.Fatalf("expected one-shot hook to fire exactly once, got %q err=%v", string(onceRaw), err)
+	}
+}
+
+// Proves that client-side Call() and WakeHook delivery ignore unknown additive
+// fields from newer daemons (preventing rolling-upgrade silent WakeHook drops)
+// while inbound requests remain strictly validated.
+func TestCallAndWakeHookForwardCompatAdditiveFields(t *testing.T) {
+	homeDir, err := os.MkdirTemp("/tmp", "wh-compat-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	if err := os.Chmod(homeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	targetDir := filepath.Join(homeDir, "sessions", "target-peer")
+	if err := os.MkdirAll(targetDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	targetSock := filepath.Join(targetDir, "host.sock")
+	ln, err := localipc.Listen(targetSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	var received []sessionhost.Request
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		for {
+			conn, aerr := ln.AcceptUnix()
+			if aerr != nil {
+				return
+			}
+			go func(c *net.UnixConn) {
+				defer c.Close()
+				var req sessionhost.Request
+				if rerr := localipc.Read(bufio.NewReaderSize(c, localipc.MaxFrame), &req); rerr != nil {
+					_, _ = c.Write([]byte("{\"code\":\"invalid_frame\"}\n"))
+					return
+				}
+				mu.Lock()
+				received = append(received, req)
+				mu.Unlock()
+				// Return unknown additive fields at top-level Response, State, and WakeHook levels.
+				payload := map[string]any{
+					"code":                  "ok",
+					"future_envelope_field": "v99",
+					"state": map[string]any{
+						"version":           1,
+						"execution":         "target-peer",
+						"epoch":             7,
+						"fence":             "open",
+						"input_state":       "idle",
+						"future_state_flag": true,
+						"future_metrics":    map[string]any{"queue_depth": 3},
+						"wake_hooks": []map[string]any{
+							{"id": "wh-1", "future_hook_meta": "ok"},
+						},
+					},
+				}
+				raw, _ := json.Marshal(payload)
+				_, _ = c.Write(append(raw, '\n'))
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-serverDone
+	})
+
+	// 1. Direct Call() decodes Response/State cleanly despite unknown additive fields.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stResp, err := sessionhost.Call(ctx, targetSock, sessionhost.Request{Op: "status"})
+	if err != nil || stResp.Code != "ok" || stResp.State.Execution != "target-peer" || stResp.State.Epoch != 7 {
+		t.Fatalf("Call forward-compat failed: resp=%+v err=%v", stResp, err)
+	}
+
+	// 2. Negative control: inbound server STILL rejects unknown fields in Request.
+	rawConn, err := net.Dial("unix", targetSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rawConn.Write([]byte("{\"op\":\"status\",\"unknown_req_field\":true}\n"))
+	var rejResp sessionhost.Response
+	if rerr := localipc.ReadCompat(bufio.NewReaderSize(rawConn, localipc.MaxFrame), &rejResp); rerr != nil || rejResp.Code != "invalid_frame" {
+		_ = rawConn.Close()
+		t.Fatalf("expected strict inbound request rejection invalid_frame, got resp=%+v err=%v", rejResp, rerr)
+	}
+	_ = rawConn.Close()
+
+	// 3. FireWakeHooks delivers status + enqueue to target_execution returning additive fields.
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "source-sess")
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, cfg)
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "sup-forward-compat",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "target-peer",
+	}); err != nil {
+		t.Fatalf("AddWakeHook: %v", err)
+	}
+	if fired := h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "compat-trig-1", "all clear"); fired != 1 {
+		t.Fatalf("expected 1 fired hook, got %d", fired)
+	}
+	mu.Lock()
+	var enqReq *sessionhost.Request
+	for i := range received {
+		if received[i].Op == "enqueue" {
+			r := received[i]
+			enqReq = &r
+		}
+	}
+	mu.Unlock()
+	if enqReq == nil || enqReq.Execution != "target-peer" || enqReq.Epoch != 7 || !strings.Contains(enqReq.Notice.Prompt, "all clear") {
+		t.Fatalf("expected enqueue delivery to target-peer epoch 7, got %+v", enqReq)
+	}
+	for _, wh := range h.ListWakeHooks() {
+		if wh.ID == "sup-forward-compat" && wh.LastDeliveryError != "" {
+			t.Fatalf("expected empty LastDeliveryError after successful delivery, got %q", wh.LastDeliveryError)
+		}
+	}
+}
+
+// Proves that failing WakeHook target_execution deliveries (unreachable socket
+// or non-ok enqueue response) are logged to diagnostics and recorded on
+// WakeHook.LastDeliveryError instead of being silently dropped, and clear once
+// delivery recovers.
+func TestWakeHookDeliveryFailureLoggedAndRecorded(t *testing.T) {
+	homeDir, err := os.MkdirTemp("/tmp", "wh-err-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	if err := os.Chmod(homeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mock peer that returns status=ok, and switches enqueue code from access_locked -> ok.
+	peerDir := filepath.Join(homeDir, "sessions", "locked-peer")
+	if err := os.MkdirAll(peerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	peerSock := filepath.Join(peerDir, "host.sock")
+	ln, err := localipc.Listen(peerSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var modeMu sync.Mutex
+	enqCode := "access_locked"
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		for {
+			conn, aerr := ln.AcceptUnix()
+			if aerr != nil {
+				return
+			}
+			go func(c *net.UnixConn) {
+				defer c.Close()
+				var req sessionhost.Request
+				if rerr := localipc.Read(bufio.NewReaderSize(c, localipc.MaxFrame), &req); rerr != nil {
+					return
+				}
+				code := "ok"
+				if req.Op == "enqueue" {
+					modeMu.Lock()
+					code = enqCode
+					modeMu.Unlock()
+				}
+				_ = localipc.Write(c, sessionhost.Response{
+					Code: code,
+					State: sessionhost.State{
+						Version:    1,
+						Execution:  "locked-peer",
+						Epoch:      3,
+						Fence:      "open",
+						InputState: sessionhost.InputIdle,
+					},
+				})
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-serverDone
+	})
+
+	var logBuf syncBuffer
+	restoreLog := sessionhost.SetWakeHookLogOutput(&logBuf)
+	t.Cleanup(restoreLog)
+
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "source-err")
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, cfg)
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "wh-unreachable",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "missing-peer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "wh-locked",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "locked-peer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if fired := h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "err-trig-1", "check failure"); fired != 2 {
+		t.Fatalf("expected 2 fired hooks, got %d", fired)
+	}
+
+	hookErrs := make(map[string]string)
+	for _, wh := range h.ListWakeHooks() {
+		hookErrs[wh.ID] = wh.LastDeliveryError
+	}
+	if !strings.Contains(hookErrs["wh-unreachable"], "target_execution=missing-peer") || !strings.Contains(hookErrs["wh-unreachable"], "status_error=host_unavailable") {
+		t.Fatalf("expected status_error=host_unavailable recorded on wh-unreachable, got %q", hookErrs["wh-unreachable"])
+	}
+	if !strings.Contains(hookErrs["wh-locked"], "target_execution=locked-peer") || !strings.Contains(hookErrs["wh-locked"], "enqueue_code=access_locked") {
+		t.Fatalf("expected enqueue_code=access_locked recorded on wh-locked, got %q", hookErrs["wh-locked"])
+	}
+	logs := logBuf.String()
+	for _, want := range []string{
+		"hook=wh-unreachable",
+		"status_error=host_unavailable",
+		"hook=wh-locked",
+		"enqueue_code=access_locked",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected wakehook log output to contain %q, got:\n%s", want, logs)
+		}
+	}
+
+	// Once locked-peer recovers (enqueue returns ok), LastDeliveryError MUST clear cleanly.
+	modeMu.Lock()
+	enqCode = "ok"
+	modeMu.Unlock()
+	if fired := h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "err-trig-2", "recovered"); fired != 2 {
+		t.Fatalf("expected 2 fired hooks on retry, got %d", fired)
+	}
+	for _, wh := range h.ListWakeHooks() {
+		if wh.ID == "wh-locked" && wh.LastDeliveryError != "" {
+			t.Fatalf("expected LastDeliveryError cleared after recovery, got %q", wh.LastDeliveryError)
+		}
 	}
 }

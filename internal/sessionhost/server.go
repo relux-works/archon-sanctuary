@@ -345,7 +345,7 @@ func Call(ctx context.Context, socket string, request Request) (Response, error)
 		return Response{}, errors.New("host_request_unknown")
 	}
 	var response Response
-	if err := localipc.Read(bufio.NewReaderSize(conn, localipc.MaxFrame), &response); err != nil {
+	if err := localipc.ReadCompat(bufio.NewReaderSize(conn, localipc.MaxFrame), &response); err != nil {
 		return Response{}, errors.New("host_response_unknown")
 	}
 	return response, nil

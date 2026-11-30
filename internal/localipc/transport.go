@@ -23,6 +23,18 @@ func Read(reader *bufio.Reader, value any) error {
 	return Decode(bytes.NewReader(line), value)
 }
 
+// ReadCompat reads one bounded newline-delimited JSON frame while ignoring
+// unknown additive fields. Use for client-side response decoding so rolling
+// daemon upgrades never break older clients; keep Read/Decode for strict
+// inbound requests.
+func ReadCompat(reader *bufio.Reader, value any) error {
+	line, err := reader.ReadSlice('\n')
+	if err != nil {
+		return err
+	}
+	return DecodeCompat(bytes.NewReader(line), value)
+}
+
 func Write(writer io.Writer, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -41,6 +53,16 @@ func Write(writer io.Writer, value any) error {
 
 // Decode accepts exactly one closed JSON object per line, with a fixed byte cap.
 func Decode(reader io.Reader, value any) error {
+	return decodeFrame(reader, value, false)
+}
+
+// DecodeCompat accepts exactly one bounded JSON object while ignoring unknown
+// additive fields from newer peers.
+func DecodeCompat(reader io.Reader, value any) error {
+	return decodeFrame(reader, value, true)
+}
+
+func decodeFrame(reader io.Reader, value any, allowUnknown bool) error {
 	data, err := io.ReadAll(io.LimitReader(reader, MaxFrame+1))
 	if err != nil {
 		return err
@@ -49,7 +71,9 @@ func Decode(reader io.Reader, value any) error {
 		return errors.New("frame_too_large")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
+	if !allowUnknown {
+		decoder.DisallowUnknownFields()
+	}
 	if err := decoder.Decode(value); err != nil {
 		return errors.New("invalid_frame")
 	}

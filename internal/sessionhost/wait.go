@@ -301,7 +301,7 @@ func Wait(ctx context.Context, socket, execution string, waitTimeout time.Durati
 
 	reader := bufio.NewReaderSize(unixConn, localipc.MaxFrame)
 	var resp Response
-	if err := localipc.Read(reader, &resp); err != nil {
+	if err := localipc.ReadCompat(reader, &resp); err != nil {
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
 		}
@@ -313,7 +313,7 @@ func Wait(ctx context.Context, socket, execution string, waitTimeout time.Durati
 			return Response{}, errors.New("wait_ack_failed")
 		}
 		var ackResp Response
-		if err := localipc.Read(reader, &ackResp); err != nil || ackResp.Code != "acked" {
+		if err := localipc.ReadCompat(reader, &ackResp); err != nil || ackResp.Code != "acked" {
 			return Response{}, errors.New("wait_ack_unconfirmed")
 		}
 		resp.State = ackResp.State
