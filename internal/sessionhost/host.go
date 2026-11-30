@@ -126,11 +126,14 @@ type State struct {
 	Notification    *notificationJournal `json:"notification,omitempty"`
 	DebugAttach     bool                 `json:"debug_attach,omitempty"`
 	Debug           *debugMetadata       `json:"debug,omitempty"`
-	Mode               string               `json:"mode,omitempty"`
-	AccessMode         string               `json:"access_mode,omitempty"`
-	Features           *Features            `json:"features,omitempty"`
-	InteractiveBackend string               `json:"interactive_backend,omitempty"`
-	TmuxSession        string               `json:"tmux_session,omitempty"`
+	Mode                       string               `json:"mode,omitempty"`
+	AccessMode                 string               `json:"access_mode,omitempty"`
+	Features                   *Features            `json:"features,omitempty"`
+	InteractiveBackend         string               `json:"interactive_backend,omitempty"`
+	InteractiveScrollbackLines int                  `json:"interactive_scrollback_lines,omitempty"`
+	InteractiveScrollMode      string               `json:"interactive_scroll_mode,omitempty"`
+	InteractiveDetachKey       string               `json:"interactive_detach_key,omitempty"`
+	TmuxSession                string               `json:"tmux_session,omitempty"`
 	NativeSession      string               `json:"native_session,omitempty"`
 	Goal            *goal.Status         `json:"goal,omitempty"`
 	UnstuckEvents   []UnstuckEvent       `json:"unstuck_events,omitempty"`
@@ -161,10 +164,13 @@ type Config struct {
 	Execution          string
 	Workspace          string
 	Mode               string
-	AccessMode         string
-	Features           *Features
-	InteractiveBackend string
-	SelfToken          string
+	AccessMode                 string
+	Features                   *Features
+	InteractiveBackend         string
+	InteractiveScrollbackLines int
+	InteractiveScrollMode      string
+	InteractiveDetachKey       string
+	SelfToken                  string
 	TmuxSession        string
 	UnstuckRulesPath   string
 	AuthorizedKeysPath string
@@ -273,13 +279,32 @@ func Open(cfg Config) (*Host, error) {
 		}
 		cfg.InteractiveBackend = norm
 	}
-	if cfg.Features != nil && cfg.Features.InteractiveBackend != "" {
-		norm, berr := ValidInteractiveBackend(cfg.Features.InteractiveBackend)
-		if berr != nil {
-			return nil, berr
+	if cfg.InteractiveScrollbackLines != 0 {
+		norm, serr := ValidInteractiveScrollbackLines(cfg.InteractiveScrollbackLines)
+		if serr != nil {
+			return nil, serr
 		}
+		cfg.InteractiveScrollbackLines = norm
+	}
+	if cfg.InteractiveScrollMode != "" {
+		norm, smerr := ValidInteractiveScrollMode(cfg.InteractiveScrollMode)
+		if smerr != nil {
+			return nil, smerr
+		}
+		cfg.InteractiveScrollMode = norm
+	}
+	if cfg.InteractiveDetachKey != "" {
+		norm, dkerr := ValidInteractiveDetachKey(cfg.InteractiveDetachKey)
+		if dkerr != nil {
+			return nil, dkerr
+		}
+		cfg.InteractiveDetachKey = norm
+	}
+	if cfg.Features != nil {
 		fCopy := *cfg.Features
-		fCopy.InteractiveBackend = norm
+		if err := normalizeInteractiveFeatures(&fCopy); err != nil {
+			return nil, err
+		}
 		cfg.Features = &fCopy
 	}
 	if cfg.DebugAttach != nil {
@@ -320,7 +345,21 @@ func Open(cfg Config) (*Host, error) {
 		return nil, errors.New("stored_plan_conflict")
 	}
 	if !exists {
-		state = State{Version: 1, Execution: cfg.Execution, Adapter: name, Selection: cfg.Selection, Fence: "held", InputState: InputUnknown, Mode: cfg.Mode, AccessMode: cfg.AccessMode, InteractiveBackend: cfg.InteractiveBackend, TmuxSession: cfg.TmuxSession}
+		state = State{
+			Version:                    1,
+			Execution:                  cfg.Execution,
+			Adapter:                    name,
+			Selection:                  cfg.Selection,
+			Fence:                      "held",
+			InputState:                 InputUnknown,
+			Mode:                       cfg.Mode,
+			AccessMode:                 cfg.AccessMode,
+			InteractiveBackend:         cfg.InteractiveBackend,
+			InteractiveScrollbackLines: cfg.InteractiveScrollbackLines,
+			InteractiveScrollMode:      cfg.InteractiveScrollMode,
+			InteractiveDetachKey:       cfg.InteractiveDetachKey,
+			TmuxSession:                cfg.TmuxSession,
+		}
 		if cfg.Features != nil {
 			f := *cfg.Features
 			if state.AccessMode == AccessLocked {
@@ -348,6 +387,15 @@ func Open(cfg Config) (*Host, error) {
 		}
 		if cfg.InteractiveBackend != "" {
 			state.InteractiveBackend = cfg.InteractiveBackend
+		}
+		if cfg.InteractiveScrollbackLines > 0 {
+			state.InteractiveScrollbackLines = cfg.InteractiveScrollbackLines
+		}
+		if cfg.InteractiveScrollMode != "" {
+			state.InteractiveScrollMode = cfg.InteractiveScrollMode
+		}
+		if cfg.InteractiveDetachKey != "" {
+			state.InteractiveDetachKey = cfg.InteractiveDetachKey
 		}
 		if cfg.Features != nil {
 			f := *cfg.Features

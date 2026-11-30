@@ -186,12 +186,25 @@ func DialAttachTLS(ctx context.Context, addr string, clientPriv ed25519.PrivateK
 }
 
 // AttachNativeStream runs the client side of the bidirectional native PTY attach
-// stream over conn (Unix or TLS 1.3), passing raw output directly to stdout
-// without injecting alternate-screen or mouse-wheel-hijack escape sequences.
+// stream over conn (Unix or TLS 1.3) using the default "native" scroll mode
+// (preserving outer terminal primary scrollback and trackpad scroll while keeping
+// Up/Down arrows for prompt history).
 func AttachNativeStream(ctx context.Context, conn net.Conn, execution string, initSize WinSize, stdin io.Reader, stdout io.Writer, resizeCh <-chan WinSize, detachFilter *DetachFilter) error {
+	return AttachNativeStreamWithOptions(ctx, conn, execution, initSize, stdin, stdout, resizeCh, detachFilter, ScrollModeNative)
+}
+
+// AttachNativeStreamWithOptions runs the bidirectional native PTY attach stream
+// with an explicit scrollMode ("native" or "passthrough").
+func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution string, initSize WinSize, stdin io.Reader, stdout io.Writer, resizeCh <-chan WinSize, detachFilter *DetachFilter, scrollMode string) error {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+
+	normScrollMode, err := ValidInteractiveScrollMode(scrollMode)
+	if err != nil {
+		return err
+	}
+	outFilter := NewScrollModeFilter(normScrollMode)
 
 	var writeMu sync.Mutex
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
@@ -219,11 +232,17 @@ func AttachNativeStream(ctx context.Context, conn net.Conn, execution string, in
 
 	errCh := make(chan error, 2)
 
-	// Pump remote PTY output -> local stdout cleanly (primary screen, zero wrapper).
+	// Pump remote PTY output -> ScrollModeFilter -> local stdout cleanly.
 	go func() {
+		flushOut := func() {
+			if rem := outFilter.Flush(); len(rem) > 0 && stdout != nil {
+				_, _ = stdout.Write(rem)
+			}
+		}
 		for {
 			var frame AttachFrame
 			if rerr := localipc.Read(reader, &frame); rerr != nil {
+				flushOut()
 				if streamCtx.Err() != nil {
 					errCh <- nil
 					return
@@ -238,12 +257,16 @@ func AttachNativeStream(ctx context.Context, conn net.Conn, execution string, in
 			switch frame.Kind {
 			case "output":
 				if len(frame.Data) > 0 && stdout != nil {
-					if _, werr := stdout.Write(frame.Data); werr != nil {
-						errCh <- werr
-						return
+					filtered := outFilter.Filter(frame.Data)
+					if len(filtered) > 0 {
+						if _, werr := stdout.Write(filtered); werr != nil {
+							errCh <- werr
+							return
+						}
 					}
 				}
 			case "exit":
+				flushOut()
 				errCh <- nil
 				return
 			}
@@ -311,7 +334,7 @@ func AttachNativeStream(ctx context.Context, conn net.Conn, execution string, in
 		}()
 	}
 
-	err := <-errCh
+	err = <-errCh
 	streamCancel()
 	_ = conn.Close()
 	return err

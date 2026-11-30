@@ -486,17 +486,229 @@ func TestSpec006_V5_StreamingAttachResizeDetachReplayAndTLS13(t *testing.T) {
 
 func TestSpec006_V6_GuideExposesInteractiveBackend(t *testing.T) {
 	st := sessionhost.State{
-		Execution:          "demo-native",
-		Adapter:            "json-fixture",
-		Mode:               sessionhost.ModeInteractive,
-		InteractiveBackend: sessionhost.BackendNative,
-		AccessMode:         sessionhost.AccessLocal,
-		InputState:         sessionhost.InputIdle,
+		Execution:                  "demo-native",
+		Adapter:                    "json-fixture",
+		Mode:                       sessionhost.ModeInteractive,
+		InteractiveBackend:         sessionhost.BackendNative,
+		InteractiveScrollbackLines: 50000,
+		InteractiveScrollMode:      sessionhost.ScrollModeNative,
+		InteractiveDetachKey:       "ctrl-b d",
+		AccessMode:                 sessionhost.AccessLocal,
+		InputState:                 sessionhost.InputIdle,
 	}
 	guide := sessionhost.RenderGuide(st)
-	if !strings.Contains(guide, "**Interactive Backend**: `native`") ||
-		!strings.Contains(guide, "features set interactive_backend native") ||
-		!strings.Contains(guide, "archon-sanctuary attach --execution demo-native") {
-		t.Fatalf("RenderGuide missing native backend docs:\n%s", guide)
+	for _, want := range []string{
+		"**Interactive Backend**: `native`",
+		"**Scrollback**: `50000` lines",
+		"**Scroll Mode**: `native`",
+		"**Detach Key**: `ctrl-b d`",
+		"features set interactive_backend native",
+		"interactive_scrollback_lines",
+		"interactive_scroll_mode",
+		"interactive_detach_key",
+		"archon-sanctuary attach --execution demo-native",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Fatalf("RenderGuide missing %q:\n%s", want, guide)
+		}
+	}
+}
+
+func TestSpec006_V7_FounderUXScrollbackScrollModeAndDetachKeyConfig(t *testing.T) {
+	home := t.TempDir()
+
+	// 1. Out-of-the-box defaults: 50,000 scrollback lines (~15.26 MiB), native scroll ON, ctrl-] d detach
+	cfg, err := sessionhost.LoadGlobalConfig(home)
+	if err != nil {
+		t.Fatalf("LoadGlobalConfig: %v", err)
+	}
+	if cfg.Features.InteractiveScrollbackLines != 50000 {
+		t.Fatalf("expected default interactive_scrollback_lines=50000, got %d", cfg.Features.InteractiveScrollbackLines)
+	}
+	if cfg.Features.InteractiveScrollMode != sessionhost.ScrollModeNative {
+		t.Fatalf("expected default interactive_scroll_mode=native, got %q", cfg.Features.InteractiveScrollMode)
+	}
+	if cfg.Features.InteractiveDetachKey != "ctrl-] d" {
+		t.Fatalf("expected default interactive_detach_key='ctrl-] d', got %q", cfg.Features.InteractiveDetachKey)
+	}
+	if capBytes := sessionhost.ScrollbackRingBytes(50000); capBytes < 8<<20 || capBytes > 16<<20 {
+		t.Fatalf("expected 50000-line ring byte cap in [8 MiB, 16 MiB], got %d", capBytes)
+	}
+
+	// 2. Persist & reload all 3 new feature toggles
+	if _, err := sessionhost.SetGlobalFeature(home, "interactive_scrollback_lines", "120000"); err != nil {
+		t.Fatalf("set interactive_scrollback_lines: %v", err)
+	}
+	if _, err := sessionhost.SetGlobalFeature(home, "interactive_scroll_mode", "passthrough"); err != nil {
+		t.Fatalf("set interactive_scroll_mode: %v", err)
+	}
+	if _, err := sessionhost.SetGlobalFeature(home, "interactive_detach_key", "ctrl-p ctrl-q"); err != nil {
+		t.Fatalf("set interactive_detach_key: %v", err)
+	}
+	reloaded, err := sessionhost.LoadGlobalConfig(home)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if v, err := sessionhost.GetGlobalFeature(reloaded, "interactive_scrollback_lines"); err != nil || v != 120000 {
+		t.Fatalf("get interactive_scrollback_lines = %v, %v", v, err)
+	}
+	if v, err := sessionhost.GetGlobalFeature(reloaded, "interactive_scroll_mode"); err != nil || v != "passthrough" {
+		t.Fatalf("get interactive_scroll_mode = %v, %v", v, err)
+	}
+	if v, err := sessionhost.GetGlobalFeature(reloaded, "interactive_detach_key"); err != nil || v != "ctrl-p ctrl-q" {
+		t.Fatalf("get interactive_detach_key = %v, %v", v, err)
+	}
+
+	// 3. Negative controls (fail closed on invalid values)
+	for _, bad := range []string{"0", "-10", "50", "9999999", "notanint"} {
+		if _, err := sessionhost.SetGlobalFeature(home, "interactive_scrollback_lines", bad); err == nil || err.Error() != "unsupported_interactive_scrollback_lines" {
+			t.Fatalf("expected unsupported_interactive_scrollback_lines for %q, got %v", bad, err)
+		}
+	}
+	for _, bad := range []string{"", "raw", "tmux"} {
+		if _, err := sessionhost.SetGlobalFeature(home, "interactive_scroll_mode", bad); err == nil || err.Error() != "unsupported_interactive_scroll_mode" {
+			t.Fatalf("expected unsupported_interactive_scroll_mode for %q, got %v", bad, err)
+		}
+	}
+	for _, bad := range []string{"", "d", "ctrl-1", "ctrl-a b c", "alt-x"} {
+		if _, err := sessionhost.SetGlobalFeature(home, "interactive_detach_key", bad); err == nil || err.Error() != "invalid_detach_key" {
+			t.Fatalf("expected invalid_detach_key for %q, got %v", bad, err)
+		}
+	}
+
+	// 4. Precedence checks
+	if got, err := sessionhost.ResolveInteractiveScrollbackLines(2000, 10000, 50000); err != nil || got != 2000 {
+		t.Fatalf("scrollback override precedence = %d,%v", got, err)
+	}
+	if got, err := sessionhost.ResolveInteractiveScrollMode("", "native", "passthrough"); err != nil || got != "native" {
+		t.Fatalf("scroll mode state precedence = %q,%v", got, err)
+	}
+	if got, err := sessionhost.ResolveInteractiveDetachKey("ctrl-a x", "ctrl-b d", "ctrl-] d"); err != nil || got != "ctrl-a x" {
+		t.Fatalf("detach key override precedence = %q,%v", got, err)
+	}
+
+	// 5. Custom two-key DetachChord filter (whole & split)
+	chord, err := sessionhost.ParseDetachChord("ctrl-p ctrl-q")
+	if err != nil || !chord.Enabled || chord.Prefix != 0x10 || chord.Second != 0x11 || chord.Normalized != "ctrl-p ctrl-q" {
+		t.Fatalf("ParseDetachChord(ctrl-p ctrl-q) = %+v, %v", chord, err)
+	}
+	df := sessionhost.NewDetachFilterFromChord(chord)
+	f1, d1 := df.Feed([]byte("hello\x10"))
+	f2, d2 := df.Feed([]byte("\x11tail"))
+	if string(f1) != "hello" || d1 || len(f2) != 0 || !d2 {
+		t.Fatalf("custom chord split detach = (%q,%v) (%q,%v)", f1, d1, f2, d2)
+	}
+
+	// 6. Bounded RingBuffer line-cap + lazy growth
+	rb := sessionhost.NewBoundedRingBuffer(2<<20, 100)
+	for i := 1; i <= 150; i++ {
+		rb.Write([]byte("line-" + string(rune('0'+(i/100)%10)) + string(rune('0'+(i/10)%10)) + string(rune('0'+i%10)) + "\n"))
+	}
+	retained := string(rb.Bytes())
+	if strings.Contains(retained, "line-050\n") || !strings.Contains(retained, "line-051\n") || !strings.Contains(retained, "line-150\n") {
+		t.Fatalf("expected exact last 100 lines retained, got prefix=%q", retained[:min(len(retained), 80)])
+	}
+
+	// 7. ScrollModeFilter: native strips alt-screen & mouse-hijack (even split byte-by-byte & combined CSI), preserves SGR/?25/?2004
+	sample := "\x1b[?1049h\x1b[?2004;1000;1006;25h\x1b[?1007h\x1b[32mGREEN\x1b[0m\x1b[?1049l"
+	wantNative := "\x1b[?2004;25h\x1b[32mGREEN\x1b[0m"
+	nfWhole := sessionhost.NewScrollModeFilter(sessionhost.ScrollModeNative)
+	gotWhole := string(nfWhole.Filter([]byte(sample))) + string(nfWhole.Flush())
+	if gotWhole != wantNative {
+		t.Fatalf("native ScrollModeFilter whole = %q, want %q", gotWhole, wantNative)
+	}
+	nfSplit := sessionhost.NewScrollModeFilter(sessionhost.ScrollModeNative)
+	var splitOut bytes.Buffer
+	for i := 0; i < len(sample); i++ {
+		splitOut.Write(nfSplit.Filter([]byte{sample[i]}))
+	}
+	splitOut.Write(nfSplit.Flush())
+	if splitOut.String() != wantNative {
+		t.Fatalf("native ScrollModeFilter byte-split = %q, want %q", splitOut.String(), wantNative)
+	}
+	pf := sessionhost.NewScrollModeFilter(sessionhost.ScrollModePassthrough)
+	if gotPass := string(pf.Filter([]byte(sample))) + string(pf.Flush()); gotPass != sample {
+		t.Fatalf("passthrough ScrollModeFilter modified stream: %q", gotPass)
+	}
+
+	// 8. Live AttachNativeStreamWithOptions over host.sock: native filters child alt-screen/mouse-hijack; passthrough preserves it!
+	dir := t.TempDir()
+	hCfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	hCfg.Mode = sessionhost.ModeInteractive
+	hCfg.InteractiveBackend = sessionhost.BackendNative
+	hCfg.InteractiveScrollbackLines = 500
+	hCfg.Workspace = dir
+	h := openHost(t, hCfg)
+	sock, _ := startTestHostServer(t, h)
+	ctx := context.Background()
+	script := `printf '\033[?1049h\033[?1000h\033[?1006h\033[?1007h\033[?2004hSCROLLMODE-PAYLOAD\r\n'; sleep 30`
+	if _, err := h.StartInteractive(ctx, sessionhost.InteractiveStartSpec{
+		WorkDir: dir,
+		Command: []string{"/bin/sh", "-c", script},
+		Rows:    24,
+		Cols:    80,
+	}); err != nil {
+		t.Fatalf("StartInteractive: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		scr, _ := h.InteractiveBackend().CaptureScreen(ctx, h.InteractiveSessionID())
+		if strings.Contains(scr, "SCROLLMODE-PAYLOAD") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Native attach strips child's ?1049h/?1000h/?1006h/?1007h while keeping ?2004h & payload
+	c1, err := sessionhost.DialAttachUnix(ctx, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR1, inW1 := io.Pipe()
+	out1 := &syncBuffer{}
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- sessionhost.AttachNativeStreamWithOptions(ctx, c1, hCfg.Execution, sessionhost.WinSize{Rows: 24, Cols: 80}, inR1, out1, nil, sessionhost.NewDetachFilterFromChord(chord), sessionhost.ScrollModeNative)
+	}()
+	deadline = time.Now().Add(3 * time.Second)
+	for !strings.Contains(out1.String(), "SCROLLMODE-PAYLOAD") && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, _ = inW1.Write([]byte{0x10, 0x11}) // custom detach chord ctrl-p ctrl-q
+	_ = inW1.Close()
+	if aerr := <-done1; !errors.Is(aerr, sessionhost.ErrAttachDetached) {
+		t.Fatalf("native custom-chord detach = %v", aerr)
+	}
+	if !strings.Contains(out1.String(), "\x1b[?2004h") || !strings.Contains(out1.String(), "SCROLLMODE-PAYLOAD") {
+		t.Fatalf("native attach missing allowed sequence or payload: %q", out1.String())
+	}
+	for _, blocked := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?1007h"} {
+		if strings.Contains(out1.String(), blocked) {
+			t.Fatalf("native scroll_mode leaked blocked sequence %q in %q", blocked, out1.String())
+		}
+	}
+
+	// Passthrough attach on the SAME running session receives the raw ?1049h & ?1000h escapes!
+	c2, err := sessionhost.DialAttachUnix(ctx, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR2, inW2 := io.Pipe()
+	out2 := &syncBuffer{}
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- sessionhost.AttachNativeStreamWithOptions(ctx, c2, hCfg.Execution, sessionhost.WinSize{Rows: 24, Cols: 80}, inR2, out2, nil, sessionhost.NewDetachFilterFromChord(chord), sessionhost.ScrollModePassthrough)
+	}()
+	deadline = time.Now().Add(3 * time.Second)
+	for !strings.Contains(out2.String(), "SCROLLMODE-PAYLOAD") && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, _ = inW2.Write([]byte{0x10, 0x11})
+	_ = inW2.Close()
+	if aerr := <-done2; !errors.Is(aerr, sessionhost.ErrAttachDetached) {
+		t.Fatalf("passthrough detach = %v", aerr)
+	}
+	if !strings.Contains(out2.String(), "\x1b[?1049h") || !strings.Contains(out2.String(), "\x1b[?1000h") {
+		t.Fatalf("passthrough scroll_mode did not preserve raw escapes: %q", out2.String())
 	}
 }

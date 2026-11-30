@@ -412,9 +412,10 @@ func (h *Host) SwitchModeWithBackend(ctx context.Context, targetMode, backendOve
 	if targetMode == ModeInteractive {
 		resumeCmd := BuildResumeCommand(adapter, nativeSess)
 		if err := backend.Start(callCtx, InteractiveStartSpec{
-			SessionID: sessID,
-			WorkDir:   workDir,
-			Command:   resumeCmd,
+			SessionID:       sessID,
+			WorkDir:         workDir,
+			Command:         resumeCmd,
+			ScrollbackLines: h.effectiveScrollbackLines(),
 		}); err != nil {
 			if resolvedBackend == BackendNative {
 				return State{}, errors.New("native_start_failed")
@@ -479,6 +480,9 @@ func (h *Host) StartInteractive(ctx context.Context, spec InteractiveStartSpec) 
 	if spec.WorkDir == "" {
 		spec.WorkDir = h.cfg.Workspace
 	}
+	if spec.ScrollbackLines == 0 {
+		spec.ScrollbackLines = h.effectiveScrollbackLinesLocked()
+	}
 	h.mu.Unlock()
 
 	if err := backend.Start(ctx, spec); err != nil {
@@ -514,6 +518,24 @@ func (h *Host) EffectiveInteractiveBackend() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.effectiveInteractiveBackendLocked()
+}
+
+func (h *Host) effectiveScrollbackLinesLocked() int {
+	featLines := 0
+	if h.state.Features != nil {
+		featLines = h.state.Features.InteractiveScrollbackLines
+	}
+	n, err := ResolveInteractiveScrollbackLines(h.state.InteractiveScrollbackLines, h.cfg.InteractiveScrollbackLines, featLines)
+	if err != nil {
+		return DefaultInteractiveScrollbackLines
+	}
+	return n
+}
+
+func (h *Host) effectiveScrollbackLines() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.effectiveScrollbackLinesLocked()
 }
 
 func (h *Host) interactiveSessionIDForLocked(backendName string) string {

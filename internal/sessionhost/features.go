@@ -19,18 +19,21 @@ const (
 var ErrAccessLocked = errors.New("access_locked")
 
 type Features struct {
-	AutoUnstuck        bool   `json:"auto_unstuck"`
-	AutoSupervisorHook bool   `json:"auto_supervisor_hook"`
-	GoalChain          bool   `json:"goal_chain"`
-	AgentSelfGoals     bool   `json:"agent_self_goals"`
-	WakeHooks          bool   `json:"wake_hooks"`
-	Reminders          bool   `json:"reminders"`
-	ModelSwitch        bool   `json:"model_switch"`
-	LiveModeSwitch     bool   `json:"live_mode_switch"`
-	ExternalAttach     bool   `json:"external_attach"`
-	ExternalPrompt     bool   `json:"external_prompt"`
-	ExternalGoals      bool   `json:"external_goals"`
-	InteractiveBackend string `json:"interactive_backend,omitempty"`
+	AutoUnstuck                bool   `json:"auto_unstuck"`
+	AutoSupervisorHook         bool   `json:"auto_supervisor_hook"`
+	GoalChain                  bool   `json:"goal_chain"`
+	AgentSelfGoals             bool   `json:"agent_self_goals"`
+	WakeHooks                  bool   `json:"wake_hooks"`
+	Reminders                  bool   `json:"reminders"`
+	ModelSwitch                bool   `json:"model_switch"`
+	LiveModeSwitch             bool   `json:"live_mode_switch"`
+	ExternalAttach             bool   `json:"external_attach"`
+	ExternalPrompt             bool   `json:"external_prompt"`
+	ExternalGoals              bool   `json:"external_goals"`
+	InteractiveBackend         string `json:"interactive_backend,omitempty"`
+	InteractiveScrollbackLines int    `json:"interactive_scrollback_lines,omitempty"`
+	InteractiveScrollMode      string `json:"interactive_scroll_mode,omitempty"`
+	InteractiveDetachKey       string `json:"interactive_detach_key,omitempty"`
 }
 
 type GlobalConfig struct {
@@ -42,34 +45,64 @@ type GlobalConfig struct {
 func DefaultFeaturesForAccess(access string) Features {
 	if access == AccessLocked {
 		return Features{
-			AutoUnstuck:        true,
-			AutoSupervisorHook: true,
-			GoalChain:          true,
-			AgentSelfGoals:     true,
-			WakeHooks:          true,
-			Reminders:          true,
-			ModelSwitch:        true,
-			LiveModeSwitch:     false,
-			ExternalAttach:     false,
-			ExternalPrompt:     false,
-			ExternalGoals:      false,
-			InteractiveBackend: BackendTmux,
+			AutoUnstuck:                true,
+			AutoSupervisorHook:         true,
+			GoalChain:                  true,
+			AgentSelfGoals:             true,
+			WakeHooks:                  true,
+			Reminders:                  true,
+			ModelSwitch:                true,
+			LiveModeSwitch:             false,
+			ExternalAttach:             false,
+			ExternalPrompt:             false,
+			ExternalGoals:              false,
+			InteractiveBackend:         BackendTmux,
+			InteractiveScrollbackLines: DefaultInteractiveScrollbackLines,
+			InteractiveScrollMode:      ScrollModeNative,
+			InteractiveDetachKey:       DefaultInteractiveDetachKey,
 		}
 	}
 	return Features{
-		AutoUnstuck:        true,
-		AutoSupervisorHook: true,
-		GoalChain:          true,
-		AgentSelfGoals:     true,
-		WakeHooks:          true,
-		Reminders:          true,
-		ModelSwitch:        true,
-		LiveModeSwitch:     true,
-		ExternalAttach:     true,
-		ExternalPrompt:     true,
-		ExternalGoals:      true,
-		InteractiveBackend: BackendTmux,
+		AutoUnstuck:                true,
+		AutoSupervisorHook:         true,
+		GoalChain:                  true,
+		AgentSelfGoals:             true,
+		WakeHooks:                  true,
+		Reminders:                  true,
+		ModelSwitch:                true,
+		LiveModeSwitch:             true,
+		ExternalAttach:             true,
+		ExternalPrompt:             true,
+		ExternalGoals:              true,
+		InteractiveBackend:         BackendTmux,
+		InteractiveScrollbackLines: DefaultInteractiveScrollbackLines,
+		InteractiveScrollMode:      ScrollModeNative,
+		InteractiveDetachKey:       DefaultInteractiveDetachKey,
 	}
+}
+
+func normalizeInteractiveFeatures(f *Features) error {
+	if b, err := ValidInteractiveBackend(f.InteractiveBackend); err != nil {
+		return err
+	} else {
+		f.InteractiveBackend = b
+	}
+	if lines, err := ValidInteractiveScrollbackLines(f.InteractiveScrollbackLines); err != nil {
+		return err
+	} else {
+		f.InteractiveScrollbackLines = lines
+	}
+	if mode, err := ValidInteractiveScrollMode(f.InteractiveScrollMode); err != nil {
+		return err
+	} else {
+		f.InteractiveScrollMode = mode
+	}
+	if key, err := ValidInteractiveDetachKey(f.InteractiveDetachKey); err != nil {
+		return err
+	} else {
+		f.InteractiveDetachKey = key
+	}
+	return nil
 }
 
 func DefaultGlobalConfig() GlobalConfig {
@@ -102,9 +135,7 @@ func LoadGlobalConfig(homeDir string) (GlobalConfig, error) {
 	if cfg.MaxAccess == "" {
 		cfg.MaxAccess = AccessRemote
 	}
-	if b, err := ValidInteractiveBackend(cfg.Features.InteractiveBackend); err == nil {
-		cfg.Features.InteractiveBackend = b
-	} else {
+	if err := normalizeInteractiveFeatures(&cfg.Features); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
@@ -115,6 +146,12 @@ func GetGlobalFeature(cfg GlobalConfig, key string) (any, error) {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "interactive_backend":
 		return ValidInteractiveBackend(cfg.Features.InteractiveBackend)
+	case "interactive_scrollback_lines":
+		return ValidInteractiveScrollbackLines(cfg.Features.InteractiveScrollbackLines)
+	case "interactive_scroll_mode":
+		return ValidInteractiveScrollMode(cfg.Features.InteractiveScrollMode)
+	case "interactive_detach_key":
+		return ValidInteractiveDetachKey(cfg.Features.InteractiveDetachKey)
 	case "auto_unstuck":
 		return cfg.Features.AutoUnstuck, nil
 	case "auto_supervisor_hook":
@@ -151,7 +188,8 @@ func SetGlobalFeature(homeDir, key, value string) (GlobalConfig, error) {
 	}
 	k := strings.ToLower(strings.TrimSpace(key))
 	v := strings.TrimSpace(value)
-	if k == "interactive_backend" {
+	switch k {
+	case "interactive_backend":
 		if v == "" {
 			return GlobalConfig{}, errors.New("unsupported_interactive_backend")
 		}
@@ -160,7 +198,35 @@ func SetGlobalFeature(homeDir, key, value string) (GlobalConfig, error) {
 			return GlobalConfig{}, err
 		}
 		cfg.Features.InteractiveBackend = norm
-	} else {
+	case "interactive_scrollback_lines":
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return GlobalConfig{}, errors.New("unsupported_interactive_scrollback_lines")
+		}
+		norm, err := ValidInteractiveScrollbackLines(n)
+		if err != nil {
+			return GlobalConfig{}, err
+		}
+		cfg.Features.InteractiveScrollbackLines = norm
+	case "interactive_scroll_mode":
+		if v == "" {
+			return GlobalConfig{}, errors.New("unsupported_interactive_scroll_mode")
+		}
+		norm, err := ValidInteractiveScrollMode(v)
+		if err != nil {
+			return GlobalConfig{}, err
+		}
+		cfg.Features.InteractiveScrollMode = norm
+	case "interactive_detach_key":
+		if v == "" {
+			return GlobalConfig{}, errors.New("invalid_detach_key")
+		}
+		norm, err := ValidInteractiveDetachKey(v)
+		if err != nil {
+			return GlobalConfig{}, err
+		}
+		cfg.Features.InteractiveDetachKey = norm
+	default:
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return GlobalConfig{}, errors.New("invalid_feature_value")
@@ -252,16 +318,26 @@ func ResolveAccessAndFeatures(global GlobalConfig, requestedAccess string, overr
 	}
 	if override != nil {
 		prevBackend := feat.InteractiveBackend
+		prevLines := feat.InteractiveScrollbackLines
+		prevScroll := feat.InteractiveScrollMode
+		prevDetach := feat.InteractiveDetachKey
 		feat = *override
 		if feat.InteractiveBackend == "" {
 			feat.InteractiveBackend = prevBackend
 		}
+		if feat.InteractiveScrollbackLines == 0 {
+			feat.InteractiveScrollbackLines = prevLines
+		}
+		if feat.InteractiveScrollMode == "" {
+			feat.InteractiveScrollMode = prevScroll
+		}
+		if feat.InteractiveDetachKey == "" {
+			feat.InteractiveDetachKey = prevDetach
+		}
 	}
-	normBackend, err := ValidInteractiveBackend(feat.InteractiveBackend)
-	if err != nil {
+	if err := normalizeInteractiveFeatures(&feat); err != nil {
 		return "", Features{}, err
 	}
-	feat.InteractiveBackend = normBackend
 	if mode == AccessLocked {
 		feat.LiveModeSwitch = false
 		feat.ExternalAttach = false

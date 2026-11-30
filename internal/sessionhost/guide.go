@@ -47,9 +47,33 @@ func RenderGuide(st State) string {
 	if iback == "" {
 		iback = BackendTmux
 	}
+	scrollLines := st.InteractiveScrollbackLines
+	if scrollLines == 0 {
+		scrollLines = feat.InteractiveScrollbackLines
+	}
+	if scrollLines == 0 {
+		scrollLines = DefaultInteractiveScrollbackLines
+	}
+	scrollMode := st.InteractiveScrollMode
+	if scrollMode == "" {
+		scrollMode = feat.InteractiveScrollMode
+	}
+	if scrollMode == "" {
+		scrollMode = ScrollModeNative
+	}
+	detachKey := st.InteractiveDetachKey
+	if detachKey == "" {
+		detachKey = feat.InteractiveDetachKey
+	}
+	if detachKey == "" {
+		detachKey = DefaultInteractiveDetachKey
+	}
 	fmt.Fprintf(&b, "- **Execution Mode**: `%s` | **Interactive Backend**: `%s`", mode, iback)
 	if mode == ModeInteractive && iback == BackendTmux && st.TmuxSession != "" {
 		fmt.Fprintf(&b, " (tmux session: `%s`)", st.TmuxSession)
+	}
+	if iback == BackendNative || mode == ModeInteractive {
+		fmt.Fprintf(&b, " | **Scrollback**: `%d` lines | **Scroll Mode**: `%s` | **Detach Key**: `%s`", scrollLines, scrollMode, detachKey)
 	}
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "- **Access Mode**: `%s`\n", access)
@@ -66,8 +90,12 @@ func RenderGuide(st State) string {
 	b.WriteString("- **Tier 2 (Fallback for bare TUIs without a live `wait` subscriber)**: Checks the Empty-Input Draft Guard (`>` / `❯` / `›`) via `CaptureScreen`, defers if human draft text or active generation is present, and delivers atomically via the active `interactive_backend` (`tmux load-buffer`/`paste-buffer -d -p` on `tmux`, or direct PTY bracketed paste `\\x1b[200~...\\x1b[201~` + `\\r` on `native`).\n")
 	b.WriteString("- **Interactive Terminal Backend Toggle (`tmux` vs `native` PTY Multiplexer)**:\n")
 	b.WriteString("  - Flip global default: `archon-sanctuary features set interactive_backend native` (or `tmux`)\n")
+	b.WriteString("  - Native UX tuning (`features set` or CLI overrides `--scrollback-lines`, `--scroll-mode`, `--detach-key`):\n")
+	b.WriteString("    - `interactive_scrollback_lines` (default `50000`, up to 16 MiB ring)\n")
+	b.WriteString("    - `interactive_scroll_mode` (`native` [default: trackpad/mouse wheel scrolls output, Up/Down arrows stay prompt history] | `passthrough`)\n")
+	b.WriteString("    - `interactive_detach_key` (default `ctrl-] d`, e.g. `ctrl-b d`, `ctrl-p ctrl-q`, or `none`)\n")
 	b.WriteString("  - Per-command override: `--interactive-backend native|tmux` on `start`, `switch-mode`, and `attach`\n")
-	b.WriteString("  - Attach to a `native` PTY session (preserves native terminal scrollback, `SIGWINCH` resize, clean `Ctrl-] d` detach, works over `host.sock` & TLS 1.3): `archon-sanctuary attach --execution " + execID + "`\n")
+	b.WriteString("  - Attach to a `native` PTY session (preserves native terminal scrollback, `SIGWINCH` resize, clean detach, works over `host.sock` & TLS 1.3): `archon-sanctuary attach --execution " + execID + "`\n")
 	b.WriteString("- **Priority & Urgent Preemption (`--urgent` / `--interrupt`)**:\n")
 	b.WriteString("  - Front-of-queue + immediate `wait` wakeup: `archon-sanctuary enqueue --execution <id> --urgent --prompt \"<message>\"`\n")
 	b.WriteString("  - Preempt a runaway busy turn (`URGENT STOP`): `archon-sanctuary enqueue --execution <id> --urgent --interrupt --prompt \"URGENT STOP: <reason>\"`\n\n")

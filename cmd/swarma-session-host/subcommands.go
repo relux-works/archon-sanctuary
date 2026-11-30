@@ -582,24 +582,28 @@ func inspectCmd(args []string) {
 		fail(err.Error(), 1)
 	}
 	st := resp.State
-	iback := st.InteractiveBackend
-	if iback == "" {
-		iback = sessionhost.BackendTmux
-	}
+	globalCfg, _ := sessionhost.LoadGlobalConfig(homeDir)
+	iback, _ := sessionhost.ResolveInteractiveBackend("", st.InteractiveBackend, globalCfg.Features.InteractiveBackend)
+	scrollLines, _ := sessionhost.ResolveInteractiveScrollbackLines(0, st.InteractiveScrollbackLines, globalCfg.Features.InteractiveScrollbackLines)
+	scrollMode, _ := sessionhost.ResolveInteractiveScrollMode("", st.InteractiveScrollMode, globalCfg.Features.InteractiveScrollMode)
+	detachKey, _ := sessionhost.ResolveInteractiveDetachKey("", st.InteractiveDetachKey, globalCfg.Features.InteractiveDetachKey)
 	out := map[string]any{
-		"code":                      resp.Code,
-		"execution":                 st.Execution,
-		"mode":                      st.Mode,
-		"interactive_backend":       iback,
-		"tmux_session":              st.TmuxSession,
-		"native_session":            st.NativeSession,
-		"access_mode":               st.AccessMode,
-		"runner_pid":                st.RunnerPID,
-		"wait_subscribers":          st.WaitSubscribers,
-		"pending_interactive_count": len(st.PendingInteractive),
-		"frozen":                    st.Frozen,
-		"features":                  st.Features,
-		"state":                     st,
+		"code":                         resp.Code,
+		"execution":                    st.Execution,
+		"mode":                         st.Mode,
+		"interactive_backend":          iback,
+		"interactive_scrollback_lines": scrollLines,
+		"interactive_scroll_mode":      scrollMode,
+		"interactive_detach_key":       detachKey,
+		"tmux_session":                 st.TmuxSession,
+		"native_session":               st.NativeSession,
+		"access_mode":                  st.AccessMode,
+		"runner_pid":                   st.RunnerPID,
+		"wait_subscribers":             st.WaitSubscribers,
+		"pending_interactive_count":    len(st.PendingInteractive),
+		"frozen":                       st.Frozen,
+		"features":                     st.Features,
+		"state":                        st,
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(out)
 	if resp.Code != "ok" {
@@ -654,7 +658,7 @@ func switchModeCmd(args []string) {
 
 func attachCmd(args []string) {
 	flags := flag.NewFlagSet("attach", flag.ExitOnError)
-	var homeDir, execution, socket, remoteAddr, identityPath, interactiveBackend, detachKey string
+	var homeDir, execution, socket, remoteAddr, identityPath, interactiveBackend, scrollMode, detachKey string
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&execution, "session", "", "alias for --execution")
@@ -662,7 +666,8 @@ func attachCmd(args []string) {
 	flags.StringVar(&remoteAddr, "remote", "", "remote TLS 1.3 host:port")
 	flags.StringVar(&identityPath, "identity", "", "Ed25519 private key path for remote TLS")
 	flags.StringVar(&interactiveBackend, "interactive-backend", "", "interactive backend override: tmux or native")
-	flags.StringVar(&detachKey, "detach-key", "ctrl-]", "detach prefix key (followed by 'd'): ctrl-], ctrl-b, ctrl-a, ctrl-\\, or none")
+	flags.StringVar(&scrollMode, "scroll-mode", "", "native PTY scroll mode override: native or passthrough (defaults to global feature toggle)")
+	flags.StringVar(&detachKey, "detach-key", "", "native PTY detach chord override (e.g. 'ctrl-] d', 'ctrl-b d', 'ctrl-p ctrl-q', or 'none'; defaults to global feature toggle)")
 	flags.Parse(args)
 	socket = resolveSocket(homeDir, execution, socket)
 	if socket == "" && remoteAddr == "" {
@@ -715,9 +720,17 @@ func attachCmd(args []string) {
 		return
 	}
 
-	prefix, enabled, derr := sessionhost.ParseDetachKey(detachKey)
-	if derr != nil {
-		fail(derr.Error(), 2)
+	resolvedScrollMode, smerr := sessionhost.ResolveInteractiveScrollMode(scrollMode, st.InteractiveScrollMode, globalCfg.Features.InteractiveScrollMode)
+	if smerr != nil {
+		fail(smerr.Error(), 2)
+	}
+	resolvedDetachKey, dkerr := sessionhost.ResolveInteractiveDetachKey(detachKey, st.InteractiveDetachKey, globalCfg.Features.InteractiveDetachKey)
+	if dkerr != nil {
+		fail(dkerr.Error(), 2)
+	}
+	chord, cerr := sessionhost.ParseDetachChord(resolvedDetachKey)
+	if cerr != nil {
+		fail(cerr.Error(), 2)
 	}
 	streamCtx, streamCancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 	defer streamCancel()
@@ -736,7 +749,7 @@ func attachCmd(args []string) {
 		fail(err.Error(), 1)
 	}
 
-	attachErr := runNativeAttach(streamCtx, conn, st.Execution, detachKey, prefix, enabled)
+	attachErr := runNativeAttach(streamCtx, conn, st.Execution, resolvedScrollMode, chord)
 	if errors.Is(attachErr, sessionhost.ErrAttachDetached) {
 		return
 	}
@@ -745,7 +758,7 @@ func attachCmd(args []string) {
 	}
 }
 
-func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey string, prefix byte, enabled bool) error {
+func runNativeAttach(ctx context.Context, conn net.Conn, execution, scrollMode string, chord sessionhost.DetachChord) error {
 	stdinFD := os.Stdin.Fd()
 	isTTY := sessionhost.IsTerminal(stdinFD)
 	initSize := sessionhost.WinSize{Rows: 24, Cols: 80}
@@ -753,10 +766,10 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey st
 		if r, c, werr := sessionhost.GetWinSize(stdinFD); werr == nil && r > 0 && c > 0 {
 			initSize = sessionhost.WinSize{Rows: r, Cols: c}
 		}
-		if enabled {
-			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native). Detach: %s then d (%s twice sends literal).\r\n", execution, detachKey, detachKey)
+		if chord.Enabled {
+			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, scroll_mode=%s). Detach: %s (prefix twice sends literal).\r\n", execution, scrollMode, chord.Normalized)
 		} else {
-			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, detach key disabled).\r\n", execution)
+			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, scroll_mode=%s, detach key disabled).\r\n", execution, scrollMode)
 		}
 		saved, rerr := sessionhost.MakeRaw(stdinFD)
 		if rerr != nil {
@@ -764,6 +777,9 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey st
 			return rerr
 		}
 		defer func() {
+			if scrollMode == sessionhost.ScrollModePassthrough {
+				_, _ = os.Stdout.WriteString("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1007l\x1b[?1049l")
+			}
 			_ = sessionhost.RestoreTerm(stdinFD, saved)
 		}()
 	}
@@ -790,7 +806,7 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey st
 		}()
 	}
 
-	attachErr := sessionhost.AttachNativeStream(
+	attachErr := sessionhost.AttachNativeStreamWithOptions(
 		ctx,
 		conn,
 		execution,
@@ -798,7 +814,8 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, detachKey st
 		os.Stdin,
 		os.Stdout,
 		resizeCh,
-		sessionhost.NewDetachFilter(prefix, enabled),
+		sessionhost.NewDetachFilterFromChord(chord),
+		scrollMode,
 	)
 	if errors.Is(attachErr, sessionhost.ErrAttachDetached) && isTTY {
 		fmt.Fprintf(os.Stderr, "\r\n[archon-sanctuary] Detached from %s (session still running).\r\n", execution)

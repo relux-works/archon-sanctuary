@@ -209,8 +209,8 @@ func serve(args []string, withRunner bool) int {
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor, interactiveBackend, interactiveCmd string
-	var runnerPID int
+	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor, interactiveBackend, interactiveCmd, scrollMode, detachKey string
+	var runnerPID, scrollbackLines int
 	var autoSupHook, detach, fresh bool
 	defaultSupervisor := strings.TrimSpace(os.Getenv(sessionhost.ExecutionEnv))
 	if defaultSupervisor == "" {
@@ -229,6 +229,9 @@ func serve(args []string, withRunner bool) int {
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")
 	flags.StringVar(&cfg.Mode, "mode", "", "headless or interactive")
 	flags.StringVar(&interactiveBackend, "interactive-backend", "", "interactive backend override: tmux or native (defaults to global feature toggle)")
+	flags.IntVar(&scrollbackLines, "scrollback-lines", 0, "native PTY scrollback line buffer override (default 50000 via features)")
+	flags.StringVar(&scrollMode, "scroll-mode", "", "native PTY attach scroll mode override: native or passthrough")
+	flags.StringVar(&detachKey, "detach-key", "", "native PTY detach chord override (e.g. 'ctrl-] d', 'ctrl-b d', 'ctrl-p ctrl-q', or 'none')")
 	flags.StringVar(&interactiveCmd, "cmd", "", "interactive command line to run in native PTY mode (e.g. 'agy' or 'zsh')")
 	flags.StringVar(&cfg.TmuxSession, "tmux-session", "", "managed tmux session name for interactive mode")
 	flags.IntVar(&runnerPID, "runner-pid", 0, "existing process PID to supervise in interactive mode")
@@ -265,6 +268,27 @@ func serve(args []string, withRunner bool) int {
 		fail(berr.Error(), 2)
 	}
 	cfg.InteractiveBackend = resolvedBackend
+	resolvedScrollback, sberr := sessionhost.ResolveInteractiveScrollbackLines(scrollbackLines, 0, globalCfg.Features.InteractiveScrollbackLines)
+	if sberr != nil {
+		fail(sberr.Error(), 2)
+	}
+	if cfg.Mode == sessionhost.ModeInteractive || scrollbackLines != 0 {
+		cfg.InteractiveScrollbackLines = resolvedScrollback
+	}
+	if strings.TrimSpace(scrollMode) != "" {
+		normSM, smerr := sessionhost.ValidInteractiveScrollMode(scrollMode)
+		if smerr != nil {
+			fail(smerr.Error(), 2)
+		}
+		cfg.InteractiveScrollMode = normSM
+	}
+	if strings.TrimSpace(detachKey) != "" {
+		normDK, dkerr := sessionhost.ValidInteractiveDetachKey(detachKey)
+		if dkerr != nil {
+			fail(dkerr.Error(), 2)
+		}
+		cfg.InteractiveDetachKey = normDK
+	}
 	if cfg.Mode == sessionhost.ModeInteractive && resolvedBackend == sessionhost.BackendNative && interactiveCmd != "" {
 		if adapter == "" {
 			adapter = "json-fixture"
@@ -487,9 +511,10 @@ func serve(args []string, withRunner bool) int {
 	if len(nativeStartCmd) > 0 {
 		sctx, scancel := context.WithTimeout(context.Background(), cfg.IOTimeout)
 		_, serr := host.StartInteractive(sctx, sessionhost.InteractiveStartSpec{
-			WorkDir: workspace,
-			Command: nativeStartCmd,
-			Env:     nativeStartEnv,
+			WorkDir:         workspace,
+			Command:         nativeStartCmd,
+			Env:             nativeStartEnv,
+			ScrollbackLines: cfg.InteractiveScrollbackLines,
 		})
 		scancel()
 		if serr != nil {

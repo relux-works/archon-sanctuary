@@ -134,11 +134,16 @@ func (s escState) next(b byte) escState {
 }
 
 // RingBuffer is a thread-safe bounded ring of raw terminal output.
+// It grows lazily up to maxBytes so large configured scrollbacks (e.g. 16 MiB)
+// do not allocate full memory for short-lived sessions, and optionally caps
+// replayed lines to maxLines.
 type RingBuffer struct {
-	mu    sync.Mutex
-	buf   []byte
-	start int
-	size  int
+	mu       sync.Mutex
+	buf      []byte
+	maxBytes int
+	maxLines int
+	start    int
+	size     int
 	// state and lastDropped describe the discarded prefix of the stream.
 	state       escState
 	lastDropped byte
@@ -148,19 +153,52 @@ type RingBuffer struct {
 // NewRingBuffer returns a ring holding at most capacity bytes; a capacity of
 // zero or less selects 256 KiB.
 func NewRingBuffer(capacity int) *RingBuffer {
-	if capacity <= 0 {
-		capacity = defaultRingCapacity
-	}
-	return &RingBuffer{buf: make([]byte, capacity)}
+	return NewBoundedRingBuffer(capacity, 0)
 }
 
-// Write appends p, discarding the oldest bytes once the ring is full.
+// NewBoundedRingBuffer returns a lazily-growing ring bounded by maxBytes bytes
+// and (when maxLines > 0) at most maxLines retained newline-delimited lines.
+func NewBoundedRingBuffer(maxBytes, maxLines int) *RingBuffer {
+	if maxBytes <= 0 {
+		maxBytes = defaultRingCapacity
+	}
+	if maxLines < 0 {
+		maxLines = 0
+	}
+	initCap := maxBytes
+	if initCap > 64<<10 {
+		initCap = 64 << 10
+	}
+	return &RingBuffer{
+		buf:      make([]byte, initCap),
+		maxBytes: maxBytes,
+		maxLines: maxLines,
+	}
+}
+
+// Write appends p, growing lazily up to maxBytes and then discarding the oldest
+// bytes once the ring is full.
 func (r *RingBuffer) Write(p []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, b := range p {
 		if r.size < len(r.buf) {
 			r.buf[(r.start+r.size)%len(r.buf)] = b
+			r.size++
+			continue
+		}
+		if len(r.buf) < r.maxBytes && r.start == 0 && !r.dropped {
+			nextCap := len(r.buf) * 2
+			if nextCap < 4096 {
+				nextCap = 4096
+			}
+			if nextCap > r.maxBytes {
+				nextCap = r.maxBytes
+			}
+			grown := make([]byte, nextCap)
+			copy(grown, r.buf[:r.size])
+			r.buf = grown
+			r.buf[r.size] = b
 			r.size++
 			continue
 		}
@@ -175,6 +213,7 @@ func (r *RingBuffer) Write(p []byte) {
 // Bytes returns a copy of the retained bytes. Once data has been discarded the
 // result starts after a newline that is outside any escape sequence, so replay
 // never begins mid-line or mid-sequence; it is empty if there is no such point.
+// When maxLines > 0, at most maxLines trailing newline-delimited lines are returned.
 func (r *RingBuffer) Bytes() []byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -186,20 +225,48 @@ func (r *RingBuffer) Bytes() []byte {
 		out = append(out, r.buf[r.start:]...)
 		out = append(out, r.buf[:end-len(r.buf)]...)
 	}
-	if !r.dropped || (r.lastDropped == '\n' && r.state == escGround) {
-		return out
-	}
-	state := r.state
-	for i, b := range out {
-		state = state.next(b)
-		if b == '\n' && state == escGround {
-			return bytes.Clone(out[i+1:])
+	if r.dropped && !(r.lastDropped == '\n' && r.state == escGround) {
+		state := r.state
+		found := false
+		for i, b := range out {
+			state = state.next(b)
+			if b == '\n' && state == escGround {
+				out = bytes.Clone(out[i+1:])
+				found = true
+				break
+			}
+		}
+		if !found {
+			return []byte{}
 		}
 	}
-	return []byte{}
+	if r.maxLines > 0 && len(out) > 0 {
+		state := escGround
+		totalNL := 0
+		for _, b := range out {
+			state = state.next(b)
+			if b == '\n' && state == escGround {
+				totalNL++
+			}
+		}
+		if totalNL > r.maxLines {
+			skip := totalNL - r.maxLines
+			state = escGround
+			for i, b := range out {
+				state = state.next(b)
+				if b == '\n' && state == escGround {
+					skip--
+					if skip == 0 {
+						return bytes.Clone(out[i+1:])
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
-// ParseDetachKey maps a detach-key specification to its prefix byte.
+// ParseDetachKey maps a legacy single-prefix detach-key specification to its prefix byte.
 func ParseDetachKey(spec string) (prefix byte, enabled bool, err error) {
 	switch spec {
 	case "", "ctrl-]":
@@ -216,17 +283,27 @@ func ParseDetachKey(spec string) (prefix byte, enabled bool, err error) {
 	return 0, false, errors.New("invalid_detach_key")
 }
 
-// DetachFilter recognizes the "<prefix> d" detach chord in a keyboard stream.
-// It is not safe for concurrent use.
+// DetachFilter recognizes a configurable "<prefix> <second>" detach chord
+// (default "<prefix> d") in a keyboard stream. It is not safe for concurrent use.
 type DetachFilter struct {
 	prefix  byte
+	second  byte
 	enabled bool
 	pending bool
 }
 
-// NewDetachFilter returns a filter for the given prefix byte.
+// NewDetachFilter returns a filter for the given prefix byte followed by 'd'/'D'.
 func NewDetachFilter(prefix byte, enabled bool) *DetachFilter {
-	return &DetachFilter{prefix: prefix, enabled: enabled}
+	return &DetachFilter{prefix: prefix, second: 'd', enabled: enabled}
+}
+
+// NewDetachFilterFromChord returns a filter for any parsed DetachChord.
+func NewDetachFilterFromChord(chord DetachChord) *DetachFilter {
+	sec := chord.Second
+	if sec == 0 {
+		sec = 'd'
+	}
+	return &DetachFilter{prefix: chord.Prefix, second: sec, enabled: chord.Enabled}
 }
 
 // Feed returns the bytes to forward to the terminal. When detached is true,
@@ -236,17 +313,21 @@ func (f *DetachFilter) Feed(in []byte) (forward []byte, detached bool) {
 	if !f.enabled {
 		return bytes.Clone(in), false
 	}
+	sec := f.second
+	if sec == 0 {
+		sec = 'd'
+	}
 	forward = make([]byte, 0, len(in)+1)
 	for _, b := range in {
 		switch {
 		case f.pending:
 			f.pending = false
-			switch b {
-			case 'd', 'D':
+			if b == sec || (sec >= 'a' && sec <= 'z' && b == sec-'a'+'A') {
 				return forward, true
-			case f.prefix:
+			}
+			if b == f.prefix {
 				forward = append(forward, f.prefix)
-			default:
+			} else {
 				forward = append(forward, f.prefix, b)
 			}
 		case b == f.prefix:

@@ -93,6 +93,11 @@ func (b *NativeBackend) Start(_ context.Context, spec InteractiveStartSpec) erro
 		cols = 80
 	}
 
+	scrollLines, serr := ValidInteractiveScrollbackLines(spec.ScrollbackLines)
+	if serr != nil {
+		return serr
+	}
+
 	b.mu.Lock()
 	if existing, ok := b.sessions[spec.SessionID]; ok && existing.isAlive() {
 		b.mu.Unlock()
@@ -110,7 +115,7 @@ func (b *NativeBackend) Start(_ context.Context, spec InteractiveStartSpec) erro
 		cmd:     cmd,
 		pid:     cmd.Process.Pid,
 		screen:  NewVTScreen(int(rows), int(cols)),
-		replay:  NewRingBuffer(256 << 10),
+		replay:  NewBoundedRingBuffer(ScrollbackRingBytes(scrollLines), scrollLines),
 		done:    make(chan struct{}),
 		clients: make(map[uint64]*nativeAttachClient),
 	}
