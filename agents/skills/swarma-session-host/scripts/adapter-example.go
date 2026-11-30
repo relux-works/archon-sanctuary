@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 // exampleAdapter reuses the landed line codec and supplies local input evidence.

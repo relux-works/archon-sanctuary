@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	SelfTokenEnv       = "ARCHON_SESSION_SELF_TOKEN"
+	SelfTokenEnv       = "HALIGWARD_SESSION_SELF_TOKEN"
+	ArchonSelfTokenEnv = "ARCHON_SESSION_SELF_TOKEN"
 	LegacySelfTokenEnv = "CURATOR_SESSION_SELF_TOKEN"
 )
 

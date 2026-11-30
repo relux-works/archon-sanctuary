@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 type evidenceProvider struct {

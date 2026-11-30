@@ -22,9 +22,9 @@ import (
 
 	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
 	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/adaptercorpus"
 )
 

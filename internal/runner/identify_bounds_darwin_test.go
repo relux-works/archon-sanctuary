@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 // A manual accepted connection permits precise acceptance-time/credential

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 // A real accepted connection paused before registration cannot escape shutdown,

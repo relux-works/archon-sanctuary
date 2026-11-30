@@ -20,7 +20,7 @@ import (
 	"time"
 
 	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 
 // debugProbeReport is written by the inert probe child about itself: its own

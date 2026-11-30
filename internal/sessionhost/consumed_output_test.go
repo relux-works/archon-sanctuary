@@ -9,8 +9,8 @@ import (
 	"time"
 
 	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 // Six maximum legal frames cross the retained bound without deadlock or loss of

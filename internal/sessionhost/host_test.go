@@ -13,8 +13,8 @@ import (
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureengine"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 func TestFixtureProcess(t *testing.T) {

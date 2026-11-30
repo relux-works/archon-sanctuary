@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 // Real Unix control calls reject stale execution/epoch and unsupported operations

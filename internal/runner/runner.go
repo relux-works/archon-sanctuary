@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 // MaxOutput bounds retained unread bytes, not cumulative child output.

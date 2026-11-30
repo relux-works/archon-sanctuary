@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/unstuck"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/unstuck"
 )
 
 func (h *Host) RunnerPID() int {

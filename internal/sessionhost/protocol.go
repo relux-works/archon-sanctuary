@@ -12,7 +12,7 @@ import (
 	"time"
 
 	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 
 // ProtocolState retains bounded outgoing frames and protocol metadata. Incoming

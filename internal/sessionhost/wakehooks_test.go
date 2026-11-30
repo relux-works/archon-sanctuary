@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 func TestQuiescenceWakeHooksAndFeatureToggle(t *testing.T) {

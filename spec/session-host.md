@@ -63,4 +63,4 @@ Sessions and the supervisor daemon MUST enforce a 2-level feature and access pol
 | Auto-Unstuck & Hot Reload | `internal/unstuck` | `go test -race -count=1 ./internal/unstuck/...` |
 | Quiescence & GoalChain | `internal/goal` | `go test -race -count=1 ./internal/goal/...` |
 | Host, Prompt, Dual-Mode & TLS 1.3 Access | `internal/sessionhost`, `manager` | `go test -race -count=1 ./internal/sessionhost/... ./manager/...` |
-| Containerized Daemon Deployment | `Dockerfile`, `docker-compose.yml` | Non-root `curator` user, port `9443`, `/var/lib/curator-session-host` |
+| Containerized Daemon Deployment | `Dockerfile`, `docker-compose.yml` | Non-root `haligward` user, port `9443`, `/var/lib/haligward-sanctuary` |

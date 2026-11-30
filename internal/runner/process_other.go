@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
 )
 
 func preflightIdentifyV2() error { return errChildBirthUnsupported }

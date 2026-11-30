@@ -1,4 +1,4 @@
-package main
+package sanctuarycli
 
 import (
 	"context"
@@ -13,17 +13,31 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
-	"github.com/relux-works/archon-sanctuary/internal/unstuck"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/unstuck"
 )
 
-func envOrLegacy(primary, legacy string) string {
-	if v := os.Getenv(primary); v != "" {
-		return v
+func executionFromEnv() string {
+	return sessionhost.FirstEnv(sessionhost.ExecutionEnv, sessionhost.ArchonExecutionEnv, sessionhost.LegacyExecutionEnv)
+}
+
+func selfTokenFromEnv() string {
+	return sessionhost.FirstEnv(sessionhost.SelfTokenEnv, sessionhost.ArchonSelfTokenEnv, sessionhost.LegacySelfTokenEnv)
+}
+
+// sessionEnv returns the identity variables injected into supervised children
+// under every brand prefix, so older tooling inside a session keeps working.
+func sessionEnv(execution, selfToken string) []string {
+	return []string{
+		sessionhost.SelfTokenEnv + "=" + selfToken,
+		sessionhost.ExecutionEnv + "=" + execution,
+		sessionhost.ArchonSelfTokenEnv + "=" + selfToken,
+		sessionhost.ArchonExecutionEnv + "=" + execution,
+		sessionhost.LegacySelfTokenEnv + "=" + selfToken,
+		sessionhost.LegacyExecutionEnv + "=" + execution,
 	}
-	return os.Getenv(legacy)
 }
 
 func resolveSocket(homeDir, execution, socket string) string {
@@ -31,7 +45,7 @@ func resolveSocket(homeDir, execution, socket string) string {
 		return socket
 	}
 	if execution == "" {
-		execution = envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+		execution = executionFromEnv()
 	}
 	if execution != "" {
 		return sessionhost.ResolveSessionPaths(homeDir, execution, "", "", "").HostSocket
@@ -43,7 +57,7 @@ func guideCmd(args []string) {
 	flags := flag.NewFlagSet("guide", flag.ExitOnError)
 	var homeDir, execution, socket string
 	var timeout time.Duration
-	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+	defaultExec := executionFromEnv()
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
 	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
 	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
@@ -69,7 +83,7 @@ func waitCmd(args []string) {
 	flags := flag.NewFlagSet("wait", flag.ExitOnError)
 	var homeDir, execution, socket, format string
 	var timeout time.Duration
-	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+	defaultExec := executionFromEnv()
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
 	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
 	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
@@ -347,7 +361,7 @@ func goalCmd(args []string) {
 	flags.StringVar(&execution, "execution", "", "execution identifier")
 	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
-	flags.StringVar(&selfToken, "self-token", envOrLegacy(sessionhost.SelfTokenEnv, sessionhost.LegacySelfTokenEnv), "agent self-token")
+	flags.StringVar(&selfToken, "self-token", selfTokenFromEnv(), "agent self-token")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "set" {
 		flags.StringVar(&objective, "objective", "", "goal objective")
@@ -488,7 +502,7 @@ func hooksCmd(args []string) {
 
 func featuresCmd(args []string) {
 	if len(args) == 0 {
-		fail("usage: archon-sanctuary features list|get|set [--home <dir>] [key [value]]", 2)
+		fail("usage: haligward-sanctuary features list|get|set [--home <dir>] [key [value]]", 2)
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("features "+sub, flag.ExitOnError)
@@ -511,7 +525,7 @@ func featuresCmd(args []string) {
 		})
 	case "get":
 		if len(rest) != 1 {
-			fail("usage: archon-sanctuary features get [--home <dir>] <key>", 2)
+			fail("usage: haligward-sanctuary features get [--home <dir>] <key>", 2)
 		}
 		cfg, err := sessionhost.LoadGlobalConfig(homeDir)
 		if err != nil {
@@ -528,7 +542,7 @@ func featuresCmd(args []string) {
 		})
 	case "set":
 		if len(rest) != 2 {
-			fail("usage: archon-sanctuary features set [--home <dir>] <key> <value>", 2)
+			fail("usage: haligward-sanctuary features set [--home <dir>] <key> <value>", 2)
 		}
 		cfg, err := sessionhost.SetGlobalFeature(homeDir, rest[0], rest[1])
 		if err != nil {
@@ -550,7 +564,7 @@ func inspectCmd(args []string) {
 	flags := flag.NewFlagSet("inspect", flag.ExitOnError)
 	var homeDir, execution, socket, remoteAddr, identityPath string
 	var timeout time.Duration
-	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+	defaultExec := executionFromEnv()
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
 	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
@@ -767,9 +781,9 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, scrollMode s
 			initSize = sessionhost.WinSize{Rows: r, Cols: c}
 		}
 		if chord.Enabled {
-			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, scroll_mode=%s). Detach: %s (prefix twice sends literal).\r\n", execution, scrollMode, chord.Normalized)
+			fmt.Fprintf(os.Stderr, "[haligward-sanctuary] Attached to %s (backend=native, scroll_mode=%s). Detach: %s (prefix twice sends literal).\r\n", execution, scrollMode, chord.Normalized)
 		} else {
-			fmt.Fprintf(os.Stderr, "[archon-sanctuary] Attached to %s (backend=native, scroll_mode=%s, detach key disabled).\r\n", execution, scrollMode)
+			fmt.Fprintf(os.Stderr, "[haligward-sanctuary] Attached to %s (backend=native, scroll_mode=%s, detach key disabled).\r\n", execution, scrollMode)
 		}
 		saved, rerr := sessionhost.MakeRaw(stdinFD)
 		if rerr != nil {
@@ -818,7 +832,7 @@ func runNativeAttach(ctx context.Context, conn net.Conn, execution, scrollMode s
 		scrollMode,
 	)
 	if errors.Is(attachErr, sessionhost.ErrAttachDetached) && isTTY {
-		fmt.Fprintf(os.Stderr, "\r\n[archon-sanctuary] Detached from %s (session still running).\r\n", execution)
+		fmt.Fprintf(os.Stderr, "\r\n[haligward-sanctuary] Detached from %s (session still running).\r\n", execution)
 	}
 	return attachErr
 }
@@ -857,7 +871,7 @@ func superviseDaemon(homeDir, accessMode, _, _ string) int {
 
 func remindersCmd(args []string) {
 	if len(args) == 0 {
-		fail("usage: archon-sanctuary reminders add|list|remove|clear [flags]", 2)
+		fail("usage: haligward-sanctuary reminders add|list|remove|clear [flags]", 2)
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("reminders "+sub, flag.ExitOnError)
@@ -930,7 +944,7 @@ func remindersCmd(args []string) {
 
 func modelCmd(args []string) {
 	if len(args) == 0 {
-		fail("usage: archon-sanctuary model set|status|revert [flags]", 2)
+		fail("usage: haligward-sanctuary model set|status|revert [flags]", 2)
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("model "+sub, flag.ExitOnError)
@@ -1049,7 +1063,7 @@ func freezeCmd(args []string, doFreeze bool) {
 	} else if socket != "" {
 		targets = []string{""}
 	} else {
-		fail("usage: archon-sanctuary "+opName+" --all [--except cto] | --execution <id>", 2)
+		fail("usage: haligward-sanctuary "+opName+" --all [--except cto] | --execution <id>", 2)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

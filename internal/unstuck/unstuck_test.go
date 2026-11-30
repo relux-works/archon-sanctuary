@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/unstuck"
+	"github.com/relux-works/haligward-sanctuary/internal/unstuck"
 )
 
 func TestBuiltinRulesAndCodexModelSwitch(t *testing.T) {
@@ -108,5 +108,58 @@ func TestSecurityReviewRefusalAndExhaustionEscalation(t *testing.T) {
 	modalRes, ok := eng.EvaluateSupervision("codex", "System Dialog: Allow this action? [y/n]", true, now.Add(20*time.Second))
 	if !ok || modalRes.RuleID != "harness-system-dialog" || !modalRes.NotifySupervisor || !modalRes.MatchWhenModal {
 		t.Fatalf("expected harness-system-dialog match in modal mode, got ok=%v res=%+v", ok, modalRes)
+	}
+}
+
+// Claim: config resolution follows env overrides, then existing files across
+// the haligward, archon and curator homes, and a fresh path stays in the archon
+// home only while that is the sole sanctuary home.
+func TestDefaultConfigPathPrecedenceAndFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	keys := []string{"HALIGWARD_UNSTUCK_CONFIG", "ARCHON_UNSTUCK_CONFIG", "CURATOR_UNSTUCK_CONFIG"}
+	for _, key := range keys {
+		t.Setenv(key, "/x/"+key)
+	}
+	expect := func(want string) {
+		t.Helper()
+		if got := unstuck.DefaultConfigPath(); got != want {
+			t.Fatalf("DefaultConfigPath() = %q, want %q", got, want)
+		}
+	}
+	for _, key := range keys {
+		expect("/x/" + key)
+		t.Setenv(key, "")
+	}
+
+	haligward := filepath.Join(home, ".haligward", "sanctuary")
+	archon := filepath.Join(home, ".archon", "sanctuary")
+	curator := filepath.Join(home, ".curator")
+	mkdir := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		mkdir(filepath.Dir(path))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expect(filepath.Join(haligward, "unstuck.toml"))
+	mkdir(archon)
+	expect(filepath.Join(archon, "unstuck.toml"))
+	mkdir(haligward)
+	expect(filepath.Join(haligward, "unstuck.toml"))
+
+	// Each file added outranks every file added before it.
+	for _, dir := range []string{curator, archon, haligward} {
+		for _, name := range []string{"unstuck.toml", "unstuck.json"} {
+			write(filepath.Join(dir, name))
+			expect(filepath.Join(dir, name))
+		}
 	}
 }

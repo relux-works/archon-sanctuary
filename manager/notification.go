@@ -12,9 +12,9 @@ import (
 	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	host "github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	host "github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 type Selection = host.Selection
@@ -162,6 +162,10 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 		plan.Env = append(slices.Clone(plan.Env),
 			host.SelfTokenEnv+"="+selfTok,
 			host.ExecutionEnv+"="+options.Execution,
+			host.ArchonSelfTokenEnv+"="+selfTok,
+			host.ArchonExecutionEnv+"="+options.Execution,
+			host.LegacySelfTokenEnv+"="+selfTok,
+			host.LegacyExecutionEnv+"="+options.Execution,
 		)
 		var err error
 		srv, err = runner.Start(runner.Config{

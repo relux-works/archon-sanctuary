@@ -66,34 +66,36 @@ type Engine struct {
 	retries     map[string]retryState
 }
 
+// DefaultConfigPath resolves the unstuck rules file: environment overrides,
+// then the first existing file under the haligward, archon and curator homes,
+// then the path to create. A fresh path stays under ~/.archon/sanctuary while
+// that is the only sanctuary home present.
 func DefaultConfigPath() string {
-	if env := strings.TrimSpace(os.Getenv("ARCHON_UNSTUCK_CONFIG")); env != "" {
-		return env
-	}
-	if env := strings.TrimSpace(os.Getenv("CURATOR_UNSTUCK_CONFIG")); env != "" {
-		return env
+	for _, key := range []string{"HALIGWARD_UNSTUCK_CONFIG", "ARCHON_UNSTUCK_CONFIG", "CURATOR_UNSTUCK_CONFIG"} {
+		if env := strings.TrimSpace(os.Getenv(key)); env != "" {
+			return env
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return ""
 	}
-	archonJSON := filepath.Join(home, ".archon", "sanctuary", "unstuck.json")
-	if _, err := os.Stat(archonJSON); err == nil {
-		return archonJSON
+	haligwardDir := filepath.Join(home, ".haligward", "sanctuary")
+	archonDir := filepath.Join(home, ".archon", "sanctuary")
+	for _, dir := range []string{haligwardDir, archonDir, filepath.Join(home, ".curator")} {
+		for _, name := range []string{"unstuck.json", "unstuck.toml"} {
+			path := filepath.Join(dir, name)
+			if _, err := os.Stat(path); err == nil {
+				return path
+			}
+		}
 	}
-	archonTOML := filepath.Join(home, ".archon", "sanctuary", "unstuck.toml")
-	if _, err := os.Stat(archonTOML); err == nil {
-		return archonTOML
+	if _, err := os.Stat(haligwardDir); err != nil {
+		if _, err := os.Stat(archonDir); err == nil {
+			return filepath.Join(archonDir, "unstuck.toml")
+		}
 	}
-	legacyJSON := filepath.Join(home, ".curator", "unstuck.json")
-	if _, err := os.Stat(legacyJSON); err == nil {
-		return legacyJSON
-	}
-	legacyTOML := filepath.Join(home, ".curator", "unstuck.toml")
-	if _, err := os.Stat(legacyTOML); err == nil {
-		return legacyTOML
-	}
-	return archonTOML
+	return filepath.Join(haligwardDir, "unstuck.toml")
 }
 
 func BuiltinRules() []Rule {

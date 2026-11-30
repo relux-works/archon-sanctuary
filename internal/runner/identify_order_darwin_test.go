@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
 )
 
 type testIdentifyObservation struct {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
 )
 
 // checkAdmission runs only on the serial dispatcher. External observation never

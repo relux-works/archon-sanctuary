@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 type pasteTrackingTmux struct {
@@ -144,7 +144,7 @@ func TestSpec005_V1_Tier1WaitZeroTmuxAndAtomicAck(t *testing.T) {
 		t.Fatalf("expected ZERO tmux invocations while wait subscriber connected, got captures=%d keys=%d pastes=%d", captures, keys, pastes)
 	}
 	guide := sessionhost.RenderGuide(h.Snapshot())
-	if !strings.Contains(guide, "archon-sanctuary wait") || !strings.Contains(guide, "--urgent") || !strings.Contains(guide, "--interrupt") {
+	if !strings.Contains(guide, "haligward-sanctuary wait") || !strings.Contains(guide, "--urgent") || !strings.Contains(guide, "--interrupt") {
 		t.Fatalf("expected RenderGuide to document wait/--urgent/--interrupt, got:\n%s", guide)
 	}
 }

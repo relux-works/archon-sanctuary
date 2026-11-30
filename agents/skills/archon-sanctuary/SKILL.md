@@ -1,62 +1,16 @@
 ---
 name: archon-sanctuary
-description: Operate and self-manage supervised agent sessions under archon-sanctuary using the dynamic context-aware `archon-sanctuary guide` command.
+description: Operate and self-manage supervised agent sessions under Haligward Sanctuary; `archon-sanctuary` is a backwards-compatible alias of `haligward-sanctuary`.
 ---
 
-# `archon-sanctuary` — Supervised Agent Session Host Skill
+# `archon-sanctuary` — compatibility alias
 
-When running inside a managed session (`ARCHON_SESSION_EXECUTION` or `CURATOR_SESSION_EXECUTION` is set) or operating agent sessions on a machine:
+The canonical command and skill are [`haligward-sanctuary`](../haligward-sanctuary/SKILL.md). `archon-sanctuary` still runs the same CLI, and `ARCHON_*` / `CURATOR_*` environment variables remain accepted after `HALIGWARD_*`.
 
-## 1. Always Orient First (`guide`)
-
-Every session dynamically describes its active access policy (`locked`, `local`, `remote`), execution mode (`headless` vs. `interactive` tmux), enabled feature flags, and current `GoalChain` step:
+At session start, orient with:
 
 ```bash
-archon-sanctuary guide
+haligward-sanctuary guide
 ```
 
-- Always run `archon-sanctuary guide` at session start and follow its output strictly:
-  - If **Agent Self-Goals** are `ENABLED`, use `archon-sanctuary goal set --step "<step1>" --step "<step2>"` and `archon-sanctuary goal advance` to drive multi-step work to completion.
-  - If **Agent Self-Goals** are `DISABLED`, do not invoke `goal set`; execute the active read-only goal step if one is shown.
-
-## 2. Operator Session Lifecycle & Rules
-
-```bash
-archon-sanctuary list
-archon-sanctuary status --execution <id>
-archon-sanctuary inspect --execution <id>
-archon-sanctuary features list | get <key> | set <key> <value>
-archon-sanctuary wait --execution <id> --timeout 30m --format text
-archon-sanctuary send --execution <id> --prompt "<arbitrary prompt>" [--urgent] [--interrupt]
-archon-sanctuary switch-mode --execution <id> --mode interactive [--interactive-backend native|tmux]
-archon-sanctuary attach --execution <id> [--interactive-backend native|tmux] [--scroll-mode native|passthrough] [--detach-key "ctrl-] d"]
-archon-sanctuary rules list | add | test
-```
-
-- **Interactive Backend Toggle & Native UX Config (`tmux` vs `native` PTY Multiplexer)**:
-  - Toggle default globally: `archon-sanctuary features set interactive_backend native` (or `tmux`; default is `tmux`), or override per command with `--interactive-backend native|tmux`.
-  - Configurable native UX toggles (`archon-sanctuary features set <key> <value>` and CLI flags `--scrollback-lines`, `--scroll-mode`, `--detach-key`):
-    - `interactive_scrollback_lines`: bounded scrollback line buffer (default `50000`, lazily growing up to 16 MiB ring).
-    - `interactive_scroll_mode`: `native` (default — filters alternate-screen & mouse-tracking escapes so trackpad/mouse wheel scrolls output natively while Up/Down arrows stay prompt history) or `passthrough` (raw app mouse/alt-screen sequences).
-    - `interactive_detach_key`: configurable detach chord (default `ctrl-] d`, e.g. `ctrl-b d`, `ctrl-p ctrl-q`, or `none`).
-  - In `native` mode, Sanctuary owns the PTY directly (zero `tmux` dependency), supports `SIGWINCH` resize and clean detach over both `host.sock` and remote TLS 1.3, and runs Tier 2 atomic bracketed paste (`\x1b[200~...\x1b[201~` + `\r`) when no `wait` subscriber is connected.
-- **Tier 1 Reactive Wait (`wait`)**: Interactive sessions can run `archon-sanctuary wait --execution <id> --timeout 30m --format text` as a background task to receive notices/WakeHooks out-of-band over `host.sock` with atomic ACK and zero TUI input-box intrusion (exits `0` on delivery, `124` on timeout). Tier 1 takes strict priority on BOTH `native` and `tmux` backends; without a live `wait` subscriber, Sanctuary falls back to Tier 2 (Empty-Input Draft Guard + atomic paste).
-- **Urgent Preemption (`--urgent` / `--interrupt`)**: `--urgent` prioritizes a notice ahead of normal queued backlog and wakes `wait` subscribers immediately; `--interrupt` additionally preempts runaway headless turn descendants (`URGENT STOP`).
-
-## 3. Two-Tier Fleet Model Hierarchy & Per-Session `ANTIGRAVITY_APP_DATA_DIR` Isolation
-
-- **Tech Leads (`*-lead`) MUST ALWAYS run on Neon (`gemini-4-neon-xhigh`, `effort: xhigh`)**:
-  - Every `agy` session under `archon-sanctuary` MUST use an isolated per-session `ANTIGRAVITY_APP_DATA_DIR="<session_dir>/agy-app-data"` (automatically provisioned and injected by `archon-sanctuary start`, or exported in `run_lead.sh` with `antigravity-oauth-token`, `builtin`, `bin`, `settings.json`, and `installation_id` linked/copied from the base environment). Never share a single `ANTIGRAVITY_APP_DATA_DIR` across concurrent `agy --continue` sessions.
-- **Padawan Workers (`*-worker-*`) for grunt work MUST run ONLY on the latest Claude Code or latest Codex generation models**:
-  - **Claude Code (`claude`) latest models only**: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2` (never legacy 4.x models).
-  - **Codex (`codex`) latest models only**: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`.
-  - The Neon Tech Lead (`gemini-4-neon-xhigh`) supervises all padawans via `GoalChain` + `WakeHooks` and performs an adversarial line-by-line review of every padawan diff/PR before landing.
-
-## 4. Mandatory Sanctuary Worker Launching & Repeatable Supervisor WakeHooks
-
-- **Sanctuary-First Worker Rule**: Always launch Claude/Codex padawan workers through `archon-sanctuary start` unless the founder explicitly requests a bare run. Never spawn raw unsupervised `claude -p` or `codex exec` background shell tasks when delegating worker slices.
-- **Default-On `auto_supervisor_hook` Feature Toggle**:
-  - When a Tech Lead spawns a child worker via `archon-sanctuary start`, `archon-sanctuary` automatically inherits the caller's `ARCHON_SESSION_EXECUTION` (`--supervisor <lead-id>`, `--auto-supervisor-hook=true`) and registers a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,unstuck,goal_stalled,goal_completed,quiescent`.
-- **Repeatable (`--repeatable`, default) vs. One-Shot (`--once`) Hooks**:
-  - Repeatable hooks (`--repeatable`, `Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (such as a policy/safety refusal reframe), `unstuck`, `goal_stalled`, or `quiescent`.
-  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove.
+Follow its output strictly, including whether agent self-goals are enabled.

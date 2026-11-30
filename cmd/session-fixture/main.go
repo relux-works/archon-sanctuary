@@ -10,7 +10,7 @@ import (
 	"os"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 func runFixture(protocol string, input io.Reader, output io.Writer) error {

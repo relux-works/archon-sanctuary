@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 type syncBuffer struct {
@@ -506,7 +506,7 @@ func TestSpec006_V6_GuideExposesInteractiveBackend(t *testing.T) {
 		"interactive_scrollback_lines",
 		"interactive_scroll_mode",
 		"interactive_detach_key",
-		"archon-sanctuary attach --execution demo-native",
+		"haligward-sanctuary attach --execution demo-native",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Fatalf("RenderGuide missing %q:\n%s", want, guide)

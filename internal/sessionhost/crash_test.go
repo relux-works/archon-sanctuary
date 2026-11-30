@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 // These fault barriers exist only in the test binary. The ordinary adapter's

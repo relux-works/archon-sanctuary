@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 
 const (

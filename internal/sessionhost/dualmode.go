@@ -462,7 +462,7 @@ func (h *Host) SwitchModeWithBackend(ctx context.Context, targetMode, backendOve
 }
 
 // StartInteractive launches an interactive workload directly on the active
-// InteractiveBackend (e.g. `native` PTY multiplexer on `archon-sanctuary start --mode interactive`).
+// InteractiveBackend (e.g. `native` PTY multiplexer on `haligward-sanctuary start --mode interactive`).
 func (h *Host) StartInteractive(ctx context.Context, spec InteractiveStartSpec) (int, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return 0, errors.New("context_invalid")

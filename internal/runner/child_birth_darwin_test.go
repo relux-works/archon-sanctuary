@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
 )
 
 // Two independent existing/new kernel readers agree to the microsecond for the

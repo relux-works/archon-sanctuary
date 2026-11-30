@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 const maxAttachChunk = 16 << 10

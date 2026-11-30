@@ -30,8 +30,11 @@ func (h *Host) writeSelectionEnvLocked(sel Selection) {
 		return
 	}
 	envPath := filepath.Join(h.cfg.StateDir, "selection.env")
-	content := fmt.Sprintf("ARCHON_VENDOR=%q\nARCHON_MODEL=%q\nARCHON_REASONING=%q\n",
-		sel.Vendor, sel.Model, sel.Reasoning)
+	var content string
+	for _, prefix := range []string{"HALIGWARD", "ARCHON"} {
+		content += fmt.Sprintf("%[1]s_VENDOR=%[2]q\n%[1]s_MODEL=%[3]q\n%[1]s_REASONING=%[4]q\n",
+			prefix, sel.Vendor, sel.Model, sel.Reasoning)
+	}
 	_ = os.WriteFile(envPath, []byte(content), 0600)
 }
 

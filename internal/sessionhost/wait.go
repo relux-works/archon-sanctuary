@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 )
 
 // WaitDelivery carries an atomically snapshotted batch of interactive items
-// delivered out-of-band over host.sock to a live `archon-sanctuary wait` subscriber.
+// delivered out-of-band over host.sock to a live `haligward-sanctuary wait` subscriber.
 type WaitDelivery struct {
 	DeliveryID string                 `json:"delivery_id"`
 	Items      []InteractiveQueueItem `json:"items"`

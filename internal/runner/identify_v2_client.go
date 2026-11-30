@@ -6,7 +6,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 // identifyV2ForQualification performs one ownership exchange. It deliberately

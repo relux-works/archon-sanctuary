@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 
 func notificationSocketpair(t *testing.T, kind int) (*net.UnixConn, *net.UnixConn) {

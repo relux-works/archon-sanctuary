@@ -7,8 +7,7 @@ RUN go mod download
 COPY . .
 
 ENV CGO_ENABLED=1
-RUN go build -trimpath -ldflags="-s -w" -o /out/curator-session-host ./cmd/curator-session-host && \
-    go build -trimpath -ldflags="-s -w" -o /out/swarma-session-host ./cmd/swarma-session-host && \
+RUN go build -trimpath -ldflags="-s -w" -o /out/haligward-sanctuary ./cmd/haligward-sanctuary && \
     go build -trimpath -ldflags="-s -w" -o /out/swarma-session-runner ./cmd/swarma-session-runner
 
 FROM debian:bookworm-slim
@@ -20,22 +19,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tmux \
     && rm -rf /var/lib/apt/lists/*
 
-RUN groupadd -r curator && useradd -r -g curator -d /var/lib/curator-session-host -m -s /bin/sh curator && \
-    mkdir -p /var/lib/curator-session-host/sessions /workspaces && \
-    chown -R curator:curator /var/lib/curator-session-host /workspaces && \
-    chmod 0700 /var/lib/curator-session-host
+RUN groupadd -r haligward && useradd -r -g haligward -d /var/lib/haligward-sanctuary -m -s /bin/sh haligward && \
+    mkdir -p /var/lib/haligward-sanctuary/sessions /workspaces && \
+    chown -R haligward:haligward /var/lib/haligward-sanctuary /workspaces && \
+    chmod 0700 /var/lib/haligward-sanctuary
 
-COPY --from=builder /out/curator-session-host /usr/local/bin/curator-session-host
-COPY --from=builder /out/swarma-session-host /usr/local/bin/swarma-session-host
+COPY --from=builder /out/haligward-sanctuary /usr/local/bin/haligward-sanctuary
 COPY --from=builder /out/swarma-session-runner /usr/local/bin/swarma-session-runner
+RUN for alias in archon-sanctuary curator-session-host swarma-session-host; do \
+      ln -s haligward-sanctuary "/usr/local/bin/$alias"; \
+    done
 
-USER curator
+USER haligward
 WORKDIR /workspaces
 
-ENV CURATOR_SESSION_HOST_HOME=/var/lib/curator-session-host
-ENV CURATOR_UNSTUCK_CONFIG=/var/lib/curator-session-host/unstuck.toml
+ENV HALIGWARD_SANCTUARY_HOME=/var/lib/haligward-sanctuary
+ENV HALIGWARD_UNSTUCK_CONFIG=/var/lib/haligward-sanctuary/unstuck.toml
 
-VOLUME ["/var/lib/curator-session-host", "/workspaces"]
+VOLUME ["/var/lib/haligward-sanctuary", "/workspaces"]
 EXPOSE 9443
 
-ENTRYPOINT ["curator-session-host", "serve"]
+ENTRYPOINT ["haligward-sanctuary", "serve"]

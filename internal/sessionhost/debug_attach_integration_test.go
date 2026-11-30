@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 func awaitDebugSkeleton(t *testing.T, h *sessionhost.Host, ready func(sessionhost.State) bool) sessionhost.State {

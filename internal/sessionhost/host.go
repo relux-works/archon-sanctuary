@@ -16,10 +16,10 @@ import (
 	"unicode/utf8"
 
 	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/archon-sanctuary/internal/admission"
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
-	"github.com/relux-works/archon-sanctuary/internal/unstuck"
+	"github.com/relux-works/haligward-sanctuary/internal/admission"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/unstuck"
 )
 
 const MaxRecords = 32

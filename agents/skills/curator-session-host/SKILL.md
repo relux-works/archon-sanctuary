@@ -1,29 +1,16 @@
 ---
 name: session-host
-description: Operate and self-manage supervised agent sessions under archon-sanctuary using the dynamic context-aware `archon-sanctuary guide` command.
+description: Operate and self-manage supervised agent sessions under Haligward Sanctuary; `curator-session-host` is a backwards-compatible alias of `haligward-sanctuary`.
 ---
 
-# `archon-sanctuary` — Supervised Agent Session Host Skill
+# `curator-session-host` — compatibility alias
 
-When running inside a managed session (`ARCHON_SESSION_EXECUTION` or `CURATOR_SESSION_EXECUTION` is set) or operating agent sessions on a machine:
+The canonical command and skill are [`haligward-sanctuary`](../haligward-sanctuary/SKILL.md). `curator-session-host` still runs the same CLI, and `ARCHON_*` / `CURATOR_*` environment variables remain accepted after `HALIGWARD_*`.
 
-## 1. Always Orient First (`guide`)
-
-```bash
-archon-sanctuary guide
-```
-
-- Always run `archon-sanctuary guide` at session start and follow its output strictly:
-  - If **Agent Self-Goals** are `ENABLED`, use `archon-sanctuary goal set --step "<step1>" --step "<step2>"` and `archon-sanctuary goal advance` to drive multi-step work to completion.
-  - If **Agent Self-Goals** are `DISABLED`, do not invoke `goal set`; execute the active read-only goal step if one is shown.
-
-## 2. Operator Session Lifecycle & Rules
+At session start, orient with:
 
 ```bash
-archon-sanctuary list
-archon-sanctuary status --execution <id>
-archon-sanctuary send --execution <id> --prompt "<arbitrary prompt>"
-archon-sanctuary switch-mode --execution <id> --mode interactive
-archon-sanctuary attach --execution <id>
-archon-sanctuary rules list | add | test
+haligward-sanctuary guide
 ```
+
+Follow its output strictly, including whether agent self-goals are enabled.

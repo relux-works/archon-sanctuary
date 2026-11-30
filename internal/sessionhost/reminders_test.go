@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-sanctuary/internal/sessionhost"
+	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
 type stubInteractiveTmux struct {
@@ -117,7 +117,7 @@ func TestPeriodicAndTriggeredReminders(t *testing.T) {
 func TestInputReadyRejectsMidTurnSpinnersAndProseFalsePositives(t *testing.T) {
 	// Exact regression from live screenshot: spinner + "Running command..." + queued "(alt+m to send immediately)"
 	busyPane := `● Edited 1 file (guide.go)
-● Running (cd /Users/alexis/src/relux-works/archon-sanctuary && go test -race)
+● Running (cd /workspace/haligward-sanctuary && go test -race)
 ⠇ 3/4 steps · Running command... 19s
 ▸ ну и как напоминалки добавят, можем поначалу раз в 6 часов rsi устраивать (alt+m to send immediately)
 ────────────────────────────────────────────────────

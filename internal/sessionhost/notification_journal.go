@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/localipc"
+	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
 const notificationStateVersion = 4

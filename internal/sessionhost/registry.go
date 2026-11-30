@@ -6,12 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
-	"github.com/relux-works/archon-sanctuary/internal/runner"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 
 type SessionPaths struct {
@@ -44,18 +43,27 @@ type SessionSummary struct {
 	FreezeReason   string     `json:"freeze_reason,omitempty"`
 }
 
+// DefaultHomeDir resolves the sanctuary home. Explicit environment overrides
+// win; otherwise an existing ~/.haligward/sanctuary, then an existing
+// ~/.archon/sanctuary (so live sessions stay reachable), then a fresh
+// ~/.haligward/sanctuary.
 func DefaultHomeDir() string {
-	if env := strings.TrimSpace(os.Getenv("ARCHON_SANCTUARY_HOME")); env != "" {
-		return env
-	}
-	if env := strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST_HOME")); env != "" {
+	if env := FirstEnv("HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME", "CURATOR_SESSION_HOST_HOME"); env != "" {
 		return env
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return filepath.Join(os.TempDir(), "archon-sanctuary")
+		return filepath.Join(os.TempDir(), "haligward-sanctuary")
 	}
-	return filepath.Join(home, ".archon", "sanctuary")
+	haligwardDir := filepath.Join(home, ".haligward", "sanctuary")
+	if _, err := os.Stat(haligwardDir); err == nil {
+		return haligwardDir
+	}
+	archonDir := filepath.Join(home, ".archon", "sanctuary")
+	if _, err := os.Stat(archonDir); err == nil {
+		return archonDir
+	}
+	return haligwardDir
 }
 
 // ResolveSessionPaths computes canonical default paths under <home>/sessions/<execution>/

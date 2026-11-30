@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
 )
 
 func TestTrueQuiescenceSuppressesNudgeWhileBackgroundChildAlive(t *testing.T) {

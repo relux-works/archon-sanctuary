@@ -1,4 +1,11 @@
-# swarma-session-host
+# Haligward Sanctuary (`haligward-sanctuary`)
+
+Haligward Sanctuary is the session host formerly named Archon Sanctuary. The
+canonical command is `haligward-sanctuary`; `archon-sanctuary`,
+`curator-session-host` and `swarma-session-host` build the same CLI. Environment
+variables resolve as `HALIGWARD_*`, `ARCHON_*`, then `CURATOR_*`, and an existing
+`~/.archon/sanctuary` home stays in use until `~/.haligward/sanctuary` exists.
+See the [operating skill](agents/skills/haligward-sanctuary/SKILL.md).
 
 A small, pluggable host for agent sessions on macOS. The host manages input
 intent, receipts and controller ownership; a separate runner owns one child

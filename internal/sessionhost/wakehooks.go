@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/archon-sanctuary/internal/goal"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
 )
 
 const (
@@ -298,14 +298,17 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 		if wh.Command != "" {
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			cmd := exec.CommandContext(cctx, "sh", "-c", wh.Command)
-			cmd.Env = append(os.Environ(),
-				"ARCHON_WAKE_EXECUTION="+execID,
-				fmt.Sprintf("ARCHON_WAKE_EPOCH=%d", epoch),
-				"ARCHON_WAKE_EVENT="+event,
-				"ARCHON_WAKE_GOAL_STATUS="+goalStatus,
-				fmt.Sprintf("ARCHON_WAKE_STEP=%d", goalStep),
-				"ARCHON_WAKE_MESSAGE="+msg,
-			)
+			cmd.Env = os.Environ()
+			for _, prefix := range []string{"HALIGWARD_WAKE_", "ARCHON_WAKE_"} {
+				cmd.Env = append(cmd.Env,
+					prefix+"EXECUTION="+execID,
+					fmt.Sprintf("%sEPOCH=%d", prefix, epoch),
+					prefix+"EVENT="+event,
+					prefix+"GOAL_STATUS="+goalStatus,
+					fmt.Sprintf("%sSTEP=%d", prefix, goalStep),
+					prefix+"MESSAGE="+msg,
+				)
+			}
 			_ = cmd.Run()
 			cancel()
 		}
