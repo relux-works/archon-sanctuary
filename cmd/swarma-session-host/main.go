@@ -130,6 +130,7 @@ func serve(args []string, withRunner bool) int {
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
 	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
+	flags.StringVar(&cfg.Execution, "session", "", "alias for --execution")
 	flags.StringVar(&supervisor, "supervisor", defaultSupervisor, "parent supervisor execution ID for auto-attached repeatable WakeHook (defaults to caller ARCHON_SESSION_EXECUTION)")
 	flags.BoolVar(&autoSupHook, "auto-supervisor-hook", true, "automatically attach repeatable supervisor WakeHook on startup when --supervisor / parent ARCHON_SESSION_EXECUTION is present")
 	flags.StringVar(&adapter, "adapter", "", "json-fixture, line-fixture, claude or codex")

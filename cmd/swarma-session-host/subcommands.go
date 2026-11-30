@@ -41,8 +41,10 @@ func guideCmd(args []string) {
 	flags := flag.NewFlagSet("guide", flag.ExitOnError)
 	var homeDir, execution, socket string
 	var timeout time.Duration
+	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
-	flags.StringVar(&execution, "execution", envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv), "execution identifier")
+	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
+	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 3*time.Second, "request deadline")
 	flags.Parse(args)
@@ -68,6 +70,7 @@ func cliCall(args []string, op string) {
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.StringVar(&remoteAddr, "remote", "", "remote TLS 1.3 host:port")
 	flags.StringVar(&identityPath, "identity", "", "Ed25519 private key path for remote TLS")
@@ -150,11 +153,22 @@ func request(args []string) {
 func listCmd(args []string) {
 	flags := flag.NewFlagSet("list", flag.ExitOnError)
 	var homeDir string
+	var activeOnly bool
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
+	flags.BoolVar(&activeOnly, "active", false, "only list active sessions (runner_alive or host_alive)")
 	flags.Parse(args)
 	sessions, err := sessionhost.ListSessions(homeDir)
 	if err != nil {
 		fail(err.Error(), 1)
+	}
+	if activeOnly {
+		filtered := make([]sessionhost.SessionSummary, 0, len(sessions))
+		for _, s := range sessions {
+			if s.RunnerAlive || s.HostAlive {
+				filtered = append(filtered, s)
+			}
+		}
+		sessions = filtered
 	}
 	json.NewEncoder(os.Stdout).Encode(sessions)
 }
@@ -255,6 +269,7 @@ func goalCmd(args []string) {
 	var steps stepFlag
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.StringVar(&selfToken, "self-token", envOrLegacy(sessionhost.SelfTokenEnv, sessionhost.LegacySelfTokenEnv), "agent self-token")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
@@ -312,6 +327,7 @@ func hooksCmd(args []string) {
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "add" || sub == "subscribe-supervisor" {
@@ -400,6 +416,7 @@ func switchModeCmd(args []string) {
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.StringVar(&mode, "mode", "", "target mode: headless or interactive")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
@@ -429,6 +446,7 @@ func attachCmd(args []string) {
 	var homeDir, execution, socket string
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.Parse(args)
 	socket = resolveSocket(homeDir, execution, socket)
@@ -497,6 +515,7 @@ func remindersCmd(args []string) {
 	var once bool
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "add" {
@@ -568,6 +587,7 @@ func modelCmd(args []string) {
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "set" {
@@ -633,6 +653,7 @@ func freezeCmd(args []string, doFreeze bool) {
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier (or comma-separated list)")
+	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.BoolVar(&all, "all", false, "freeze/unfreeze all supervised sessions")
 	flags.StringVar(&exceptCSV, "except", "", "comma-separated executions/tmux sessions to exclude when --all is set (e.g. cto)")
