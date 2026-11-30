@@ -15,6 +15,7 @@ const (
 	HookListOp   ControlOperation = "hook.list"
 	HookRemoveOp ControlOperation = "hook.remove"
 	HookClearOp  ControlOperation = "hook.clear"
+	WaitOp       ControlOperation = "wait"
 )
 
 // CapabilityName is a declaration, never a grant or caller authentication.

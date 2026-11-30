@@ -24,6 +24,7 @@ import (
 // It admits a 64KiB payload, its newline and one collector read buffer.
 const MaxOutput = (64 << 10) + 1 + OutputChunk
 const OutputChunk = 4096
+const MaxWrite = 32 << 10
 const MaxWrites = 128
 
 const ProtocolVersion = 4
@@ -585,7 +586,7 @@ func (s *Server) write(conn *net.UnixConn, req Request) Response {
 		}
 		return s.snapshotLocked(prior.code)
 	}
-	if s.blocked || s.exited || req.Sequence != s.seq+1 || len(req.Data) == 0 || len(req.Data) > 4096 || len(s.writes) >= MaxWrites {
+	if s.blocked || s.exited || req.Sequence != s.seq+1 || len(req.Data) == 0 || len(req.Data) > MaxWrite || len(s.writes) >= MaxWrites {
 		defer s.mu.Unlock()
 		return s.snapshotLocked("write_refused")
 	}

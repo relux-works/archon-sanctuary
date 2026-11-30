@@ -284,8 +284,15 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 				}
 				cancel()
 			}
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			_ = h.tmuxDriver().SendKeys(cctx, wh.TmuxSession, msg)
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			drv := h.tmuxDriver()
+			pane, perr := drv.CapturePane(cctx, wh.TmuxSession)
+			if perr == nil && (strings.TrimSpace(pane) == "" || func() bool { r, _ := IsTmuxInputReady(pane); return r }()) {
+				flatMsg := strings.Join(strings.Fields(msg), " ")
+				if flatMsg != "" {
+					_ = deliverTmuxMessage(cctx, drv, wh.TmuxSession, wh.ID, flatMsg)
+				}
+			}
 			cancel()
 		}
 		if wh.Command != "" {

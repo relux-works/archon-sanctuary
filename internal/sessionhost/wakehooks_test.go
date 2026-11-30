@@ -153,8 +153,16 @@ func TestSupervisorInterventionSubscriptionOnRefusalAndModalDialog(t *testing.T)
 		Command: "printf '1\n' >> " + onceFile,
 		Once:    true,
 	})
-	_, _ = h.EvaluateUnstuck(win)
-	_, _ = h.EvaluateUnstuck(win)
+	// Trigger two additional distinct intervention_needed events:
+	// (a) harness-system-dialog modal detection via EvaluateUnstuckWithMode, and
+	// (b) a subsequent distinct refusal escalation trigger key.
+	_, modalMatched := h.EvaluateUnstuckWithMode("System Dialog: Allow this action? [y/n]", true)
+	if !modalMatched {
+		t.Fatalf("expected harness-system-dialog modal rule to match")
+	}
+	h.FireWakeHooks(ctx, sessionhost.WakeEventInterventionNeeded, "intervention-distinct-3", "third distinct intervention")
+	// Re-firing with an already-seen trigger key MUST deduplicate and not increment FiredCount.
+	h.FireWakeHooks(ctx, sessionhost.WakeEventInterventionNeeded, "intervention-distinct-3", "duplicate trigger key")
 	var gotRep, gotOnce int
 	for _, wh := range h.ListWakeHooks() {
 		if wh.ID == "sup-cto" {
@@ -165,9 +173,12 @@ func TestSupervisorInterventionSubscriptionOnRefusalAndModalDialog(t *testing.T)
 		}
 	}
 	if gotRep != 3 {
-		t.Fatalf("expected repeatable hook sup-cto FiredCount=3 across 3 refusals, got %d", gotRep)
+		t.Fatalf("expected repeatable hook sup-cto FiredCount=3 across 3 distinct interventions, got %d", gotRep)
 	}
 	if gotOnce != 0 {
 		t.Fatalf("expected one-shot hook once-sup to be auto-removed after firing once")
+	}
+	if onceRaw, err := os.ReadFile(onceFile); err != nil || strings.Count(string(onceRaw), "1\n") != 1 {
+		t.Fatalf("expected one-shot hook to fire exactly once, got %q err=%v", string(onceRaw), err)
 	}
 }

@@ -97,9 +97,13 @@ func (c *Controller) SetPredicateEvaluator(fn func(context.Context, Spec, string
 func (c *Controller) AddBackgroundTask(delta int) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	prev := c.registeredTasks
 	c.registeredTasks += delta
 	if c.registeredTasks < 0 {
 		c.registeredTasks = 0
+	}
+	if prev > 0 && c.registeredTasks == 0 && c.status.State == StatusActive && c.status.IdleSince.IsZero() {
+		c.status.IdleSince = time.Now()
 	}
 	return c.registeredTasks
 }

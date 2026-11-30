@@ -68,6 +68,10 @@ func TestInteractiveQueueDefersWhileUserTypingAndFlushesWhenEmpty(t *testing.T) 
 	if !strings.Contains(mockTmux.sent[0], "voxloom-lead completed Step 1") || !strings.Contains(mockTmux.sent[0], "Run 12h RSI tooling") {
 		t.Fatalf("expected coalesced messages in SendKeys, got %q", mockTmux.sent[0])
 	}
+	trimmedSent := strings.TrimSuffix(mockTmux.sent[0], "\n")
+	if strings.Contains(trimmedSent, "\n") {
+		t.Fatalf("expected single-line coalesced interactive payload (no embedded newlines), got %q", mockTmux.sent[0])
+	}
 	if got := len(h.Snapshot().PendingInteractive); got != 0 {
 		t.Fatalf("expected empty PendingInteractive after flush, got %d", got)
 	}

@@ -9,13 +9,14 @@ import (
 	"time"
 )
 
-// InteractiveQueueItem holds a message waiting for the interactive tmux input
-// box to be completely empty and the agent to be idle (not generating).
+// InteractiveQueueItem holds a message waiting for delivery via a live Tier 1
+// `wait` subscriber or the Tier 2 Empty-Input Draft Guard + tmux paste-buffer.
 type InteractiveQueueItem struct {
 	ID        string `json:"id"`
 	Source    string `json:"source"`
 	Prompt    string `json:"prompt"`
 	CreatedAt string `json:"created_at"`
+	Urgent    bool   `json:"urgent,omitempty"`
 }
 
 // Reminder defines a self-scheduled or operator-scheduled periodic, one-shot,
@@ -82,7 +83,7 @@ func IsTmuxInputReady(pane string) (bool, string) {
 	promptIdx := -1
 	isCodexPrompt := false
 	for i := len(tail) - 1; i >= 0; i-- {
-		trimmed := strings.TrimSpace(tail[i])
+		trimmed := stripRightSidebar(tail[i])
 		if strings.HasPrefix(trimmed, ">") || strings.HasPrefix(trimmed, "❯") {
 			promptIdx = i
 			break
@@ -97,7 +98,7 @@ func IsTmuxInputReady(pane string) (bool, string) {
 		return false, "no_prompt_found"
 	}
 
-	promptLine := strings.TrimSpace(tail[promptIdx])
+	promptLine := stripRightSidebar(tail[promptIdx])
 	afterPrompt := ""
 	if strings.HasPrefix(promptLine, ">") {
 		afterPrompt = strings.TrimSpace(strings.TrimPrefix(promptLine, ">"))
@@ -122,7 +123,7 @@ func IsTmuxInputReady(pane string) (bool, string) {
 	// 4. Check if there are multi-line continuation lines inside the input box
 	// before the bottom horizontal border ("───") or Codex footer status lines.
 	for i := promptIdx + 1; i < len(tail); i++ {
-		t := strings.TrimSpace(tail[i])
+		t := stripRightSidebar(tail[i])
 		if strings.HasPrefix(t, "───") || strings.HasPrefix(t, "---") {
 			break
 		}
@@ -231,8 +232,15 @@ func ExtractModalTailWindow(pane string) string {
 
 
 // EnqueueInteractive appends a prompt to the session's PendingInteractive queue
-// and immediately attempts to flush if the tmux input box is ready.
+// and immediately wakes live wait subscribers (Tier 1) or attempts Tier 2 flush.
 func (h *Host) EnqueueInteractive(ctx context.Context, source, prompt string) (bool, error) {
+	return h.EnqueueInteractiveWithPriority(ctx, source, prompt, false)
+}
+
+// EnqueueInteractiveWithPriority enqueues a prompt into PendingInteractive.
+// Urgent items are placed ahead of all normal items (FIFO among urgent items)
+// and immediately wake live Tier 1 `wait` subscribers.
+func (h *Host) EnqueueInteractiveWithPriority(ctx context.Context, source, prompt string, urgent bool) (bool, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return false, errors.New("empty_prompt")
@@ -242,9 +250,25 @@ func (h *Host) EnqueueInteractive(ctx context.Context, source, prompt string) (b
 		h.mu.Unlock()
 		return false, errors.New("host_unavailable")
 	}
-	for _, existing := range h.state.PendingInteractive {
+	for idx, existing := range h.state.PendingInteractive {
 		if existing.Prompt == prompt {
+			if urgent && !existing.Urgent {
+				next := cloneState(h.state)
+				promoted := next.PendingInteractive[idx]
+				promoted.Urgent = true
+				q := append(slices.Clone(next.PendingInteractive[:idx]), next.PendingInteractive[idx+1:]...)
+				insertAt := 0
+				for insertAt < len(q) && q[insertAt].Urgent {
+					insertAt++
+				}
+				next.PendingInteractive = slices.Insert(q, insertAt, promoted)
+				if err := h.persistLocked(next); err != nil {
+					h.mu.Unlock()
+					return false, err
+				}
+			}
 			h.mu.Unlock()
+			h.notifyWaiters()
 			return h.FlushInteractiveQueue(ctx)
 		}
 	}
@@ -253,28 +277,49 @@ func (h *Host) EnqueueInteractive(ctx context.Context, source, prompt string) (b
 		Source:    source,
 		Prompt:    prompt,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Urgent:    urgent,
 	}
 	next := cloneState(h.state)
-	next.PendingInteractive = append(slices.Clone(next.PendingInteractive), item)
+	q := slices.Clone(next.PendingInteractive)
+	if urgent {
+		insertAt := 0
+		for insertAt < len(q) && q[insertAt].Urgent {
+			insertAt++
+		}
+		q = slices.Insert(q, insertAt, item)
+	} else {
+		q = append(q, item)
+	}
+	next.PendingInteractive = q
 	if err := h.persistLocked(next); err != nil {
 		h.mu.Unlock()
 		return false, err
 	}
 	h.mu.Unlock()
+	h.notifyWaiters()
 	return h.FlushInteractiveQueue(ctx)
 }
 
-// FlushInteractiveQueue checks if the managed interactive tmux session is idle
-// and its input prompt is completely empty. If so, it coalesces all queued items
-// and sends them cleanly via SendKeys. If the user is typing or the agent is
-// generating, items remain queued for the next tick.
+// FlushInteractiveQueue delivers PendingInteractive items via Tier 1 out-of-band
+// socket subscribers when >=1 live `wait` subscriber is connected (NEVER invoking
+// tmux), or falls back to Tier 2 (Empty-Input Draft Guard via CapturePane + atomic
+// tmux load-buffer / paste-buffer -d -p) when 0 subscribers are connected.
 func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil {
 		h.mu.Unlock()
 		return false, errors.New("host_unavailable")
 	}
-	if len(h.state.PendingInteractive) == 0 || h.state.Mode != ModeInteractive || h.state.TmuxSession == "" || h.state.Frozen {
+	if len(h.state.PendingInteractive) == 0 || h.state.Frozen {
+		h.mu.Unlock()
+		return false, nil
+	}
+	if h.HasWaitSubscribers() {
+		h.mu.Unlock()
+		h.notifyWaiters()
+		return false, nil
+	}
+	if h.state.Mode != ModeInteractive || h.state.TmuxSession == "" {
 		h.mu.Unlock()
 		return false, nil
 	}
@@ -282,7 +327,7 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 	items := slices.Clone(h.state.PendingInteractive)
 	h.mu.Unlock()
 
-	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	pane, err := h.tmuxDriver().CapturePane(cctx, tmuxSess)
 	if err != nil {
@@ -295,12 +340,24 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 		}
 	}
 
-	var parts []string
-	for _, it := range items {
-		parts = append(parts, it.Prompt)
+	combined := coalesceInteractiveItems(items)
+	if combined == "" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.ctx.Err() == nil && h.err == nil {
+			next := cloneState(h.state)
+			next.PendingInteractive = removeInteractiveItemsByID(next.PendingInteractive, items)
+			_ = h.persistLocked(next)
+		}
+		return false, nil
 	}
-	combined := strings.Join(parts, "\n\n")
-	if err := h.tmuxDriver().SendKeys(cctx, tmuxSess, combined+"\n"); err != nil {
+	// Re-check Tier 1 before touching tmux: if a wait subscriber connected while
+	// CapturePane was running, hand off to Tier 1 without pasting into tmux.
+	if h.HasWaitSubscribers() {
+		h.notifyWaiters()
+		return false, nil
+	}
+	if err := deliverTmuxMessage(cctx, h.tmuxDriver(), tmuxSess, items[0].ID, combined); err != nil {
 		return false, err
 	}
 
@@ -308,14 +365,27 @@ func (h *Host) FlushInteractiveQueue(ctx context.Context) (bool, error) {
 	defer h.mu.Unlock()
 	if h.ctx.Err() == nil && h.err == nil {
 		next := cloneState(h.state)
-		if len(next.PendingInteractive) >= len(items) {
-			next.PendingInteractive = slices.Clone(next.PendingInteractive[len(items):])
-		} else {
-			next.PendingInteractive = nil
-		}
+		next.PendingInteractive = removeInteractiveItemsByID(next.PendingInteractive, items)
 		_ = h.persistLocked(next)
 	}
 	return true, nil
+}
+
+func removeInteractiveItemsByID(queue, delivered []InteractiveQueueItem) []InteractiveQueueItem {
+	done := make(map[string]struct{}, len(delivered))
+	for _, it := range delivered {
+		done[it.ID] = struct{}{}
+	}
+	remaining := make([]InteractiveQueueItem, 0, len(queue))
+	for _, it := range queue {
+		if _, ok := done[it.ID]; !ok {
+			remaining = append(remaining, it)
+		}
+	}
+	if len(remaining) == 0 {
+		return nil
+	}
+	return remaining
 }
 
 const (
@@ -460,7 +530,7 @@ func (h *Host) StepReminders(ctx context.Context, now time.Time, triggerEvent st
 	h.mu.Unlock()
 
 	for _, r := range fired {
-		if mode == ModeInteractive && tmuxSess != "" {
+		if (mode == ModeInteractive && tmuxSess != "") || h.HasWaitSubscribers() {
 			_, _ = h.EnqueueInteractive(ctx, "reminder:"+r.ID, r.Prompt)
 		} else {
 			noticeID := fmt.Sprintf("rem-%s-%d-%d", r.ID, r.FiredCount, now.UnixNano())

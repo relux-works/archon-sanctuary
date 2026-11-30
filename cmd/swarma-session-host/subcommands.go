@@ -63,10 +63,82 @@ func guideCmd(args []string) {
 	fmt.Print(sessionhost.RenderGuide(resp.State))
 }
 
+func waitCmd(args []string) {
+	flags := flag.NewFlagSet("wait", flag.ExitOnError)
+	var homeDir, execution, socket, format string
+	var timeout time.Duration
+	defaultExec := envOrLegacy(sessionhost.ExecutionEnv, sessionhost.LegacyExecutionEnv)
+	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
+	flags.StringVar(&execution, "execution", defaultExec, "execution identifier")
+	flags.StringVar(&execution, "session", defaultExec, "alias for --execution")
+	flags.StringVar(&socket, "socket", "", "absolute host socket")
+	flags.DurationVar(&timeout, "timeout", 0, "optional wait timeout (e.g. 30m; 0 waits until delivery or host shutdown)")
+	flags.StringVar(&format, "format", "json", "output format: json or text")
+	flags.Parse(args)
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format != "json" && format != "text" {
+		fail("invalid_wait_format", 2)
+	}
+	if flags.NArg() != 0 || timeout < 0 {
+		fail("invalid_request", 2)
+	}
+	socket = resolveSocket(homeDir, execution, socket)
+	if socket == "" {
+		fail("invalid_request", 2)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	resp, err := sessionhost.Wait(ctx, socket, execution, timeout)
+	if err != nil {
+		fail(err.Error(), 1)
+	}
+	if resp.Code == "timeout" {
+		if format == "json" {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"code":      "timeout",
+				"execution": resp.State.Execution,
+				"count":     0,
+				"items":     []sessionhost.InteractiveQueueItem{},
+			})
+		}
+		os.Exit(124)
+	}
+	if resp.Code != "ok" || resp.WaitDelivery == nil {
+		fail(resp.Code, 1)
+	}
+	d := resp.WaitDelivery
+	if format == "text" {
+		for i, it := range d.Items {
+			if i > 0 {
+				fmt.Fprintln(os.Stdout)
+			}
+			prefix := ""
+			if it.Urgent {
+				prefix = "[URGENT] "
+			}
+			if it.Source != "" {
+				fmt.Fprintf(os.Stdout, "%s[%s] %s\n", prefix, it.Source, it.Prompt)
+			} else {
+				fmt.Fprintf(os.Stdout, "%s%s\n", prefix, it.Prompt)
+			}
+		}
+		return
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"code":        "ok",
+		"execution":   resp.State.Execution,
+		"delivery_id": d.DeliveryID,
+		"count":       len(d.Items),
+		"items":       d.Items,
+		"combined":    d.Combined,
+	})
+}
+
 func cliCall(args []string, op string) {
 	flags := flag.NewFlagSet(op, flag.ExitOnError)
 	var homeDir, execution, socket, id, ref, prompt, remoteAddr, identityPath string
 	var offset int
+	var urgent, interrupt bool
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
 	flags.StringVar(&execution, "execution", "", "execution identifier")
@@ -79,6 +151,8 @@ func cliCall(args []string, op string) {
 		flags.StringVar(&id, "id", "", "notice identifier")
 		flags.StringVar(&ref, "ref", "", "notice reference")
 		flags.StringVar(&prompt, "prompt", "", "arbitrary prompt text")
+		flags.BoolVar(&urgent, "urgent", false, "prioritize at front of queue and wake wait subscribers immediately")
+		flags.BoolVar(&interrupt, "interrupt", false, "preempt runaway turn (implies --urgent)")
 	}
 	if op == "observe" {
 		flags.IntVar(&offset, "offset", 0, "runner output byte offset")
@@ -114,7 +188,7 @@ func cliCall(args []string, op string) {
 			if id == "" {
 				id = fmt.Sprintf("msg-%d", time.Now().UnixNano())
 			}
-			req.Notice = sessionhost.Notice{ID: id, Reference: ref, Prompt: prompt}
+			req.Notice = sessionhost.Notice{ID: id, Reference: ref, Prompt: prompt, Urgent: urgent || interrupt, Interrupt: interrupt}
 		}
 	}
 	resp, err := callHost(req)

@@ -173,6 +173,7 @@ func (h *Host) Unfreeze(ctx context.Context) ([]int, error) {
 	h.mu.Unlock()
 
 	h.wake()
+	h.notifyWaiters()
 	if mode == ModeInteractive && tmuxSess != "" {
 		_, _ = h.FlushInteractiveQueue(ctx)
 	}

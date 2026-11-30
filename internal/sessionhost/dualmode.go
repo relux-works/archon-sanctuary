@@ -38,6 +38,20 @@ type TmuxDriver interface {
 	SendKeys(ctx context.Context, sessionName, payload string) error
 }
 
+// TmuxMessagePaster delivers arbitrary text message payloads atomically via
+// tmux named buffers (load-buffer via stdin + paste-buffer -d -p) rather than
+// char-by-char send-keys -l.
+type TmuxMessagePaster interface {
+	PasteMessage(ctx context.Context, sessionName, bufferID, payload string) error
+}
+
+func deliverTmuxMessage(ctx context.Context, drv TmuxDriver, sessionName, bufferID, payload string) error {
+	if paster, ok := drv.(TmuxMessagePaster); ok {
+		return paster.PasteMessage(ctx, sessionName, bufferID, payload)
+	}
+	return drv.SendKeys(ctx, sessionName, payload+"\n")
+}
+
 type OSTmuxDriver struct {
 	SocketName string
 }
@@ -98,13 +112,100 @@ func (d OSTmuxDriver) CapturePane(ctx context.Context, sessionName string) (stri
 	return string(out), err
 }
 
+func sanitizeTmuxBufferID(id string) string {
+	var b strings.Builder
+	for i := 0; i < len(id) && b.Len() < 48; i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	if b.Len() == 0 {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return b.String()
+}
+
+func hasControlKeyToken(s string) bool {
+	if !strings.Contains(s, "<") || !strings.Contains(s, ">") {
+		return false
+	}
+	lower := strings.ToLower(s)
+	for _, tok := range []string{"<down>", "<up>", "<enter>", "<esc>", "<escape>", "<c-c>", "<ctrl-c>", "<c-u>", "<ctrl-u>"} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// PasteMessage delivers an arbitrary message payload atomically via stdin into a
+// named tmux buffer (`tmux load-buffer -b sanctuary-<id> -`) and pastes it with
+// bracketed paste + auto-delete (`tmux paste-buffer -d -p -b sanctuary-<id> -t <session>`),
+// then settles, presses Enter, and verifies submission via CapturePane.
+func (d OSTmuxDriver) PasteMessage(ctx context.Context, sessionName, bufferID, payload string) error {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return nil
+	}
+	trimmed := strings.TrimSuffix(payload, "\n")
+	if trimmed != "" {
+		bufName := "sanctuary-" + sanitizeTmuxBufferID(bufferID)
+		loadCmd := exec.CommandContext(ctx, "tmux", d.args("load-buffer", "-b", bufName, "-")...)
+		loadCmd.Stdin = strings.NewReader(trimmed)
+		if err := loadCmd.Run(); err != nil {
+			return err
+		}
+		if err := exec.CommandContext(ctx, "tmux", d.args("paste-buffer", "-d", "-p", "-b", bufName, "-t", sessionName)...).Run(); err != nil {
+			_ = exec.CommandContext(ctx, "tmux", d.args("delete-buffer", "-b", bufName)...).Run()
+			return err
+		}
+		// Allow interactive TUIs (Antigravity, Claude Code, Codex) to ingest the
+		// bracketed paste cleanly before submitting with Enter.
+		settle := 150*time.Millisecond + time.Duration(len(trimmed)/40)*time.Millisecond
+		if settle > 450*time.Millisecond {
+			settle = 450 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(settle):
+		}
+	}
+	if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "Enter")...).Run(); err != nil {
+		return err
+	}
+	if probe := submitProbeSnippet(trimmed); probe != "" {
+		for attempt := 0; attempt < 2; attempt++ {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(250 * time.Millisecond):
+			}
+			pane, err := d.CapturePane(ctx, sessionName)
+			if err != nil || !promptStillHoldsSnippet(pane, probe) {
+				break
+			}
+			if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "Enter")...).Run(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// SendKeys dispatches modal/control keystrokes (e.g. "2\n", "y\n", "<Down>\n",
+// "2<C-c>", "<Esc>"). Any multi-character text payload without control tokens
+// is routed automatically to PasteMessage so char-by-char `send-keys -l` is
+// never used for message payloads.
 func (d OSTmuxDriver) SendKeys(ctx context.Context, sessionName, payload string) error {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		return nil
 	}
 	sendEnter := strings.HasSuffix(payload, "\n")
 	trimmed := strings.TrimSuffix(payload, "\n")
-	if strings.Contains(trimmed, "<") && strings.Contains(trimmed, ">") {
+	if hasControlKeyToken(trimmed) {
 		remaining := trimmed
 		sentSpecial := false
 		for len(remaining) > 0 {
@@ -160,18 +261,58 @@ func (d OSTmuxDriver) SendKeys(ctx context.Context, sessionName, payload string)
 			return nil
 		}
 	}
+	if len([]rune(trimmed)) > 1 {
+		return d.PasteMessage(ctx, sessionName, "", payload)
+	}
 	if trimmed != "" {
 		if err := exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "-l", "--", trimmed)...).Run(); err != nil {
 			return err
-		}
-		if sendEnter && len(trimmed) > 8 {
-			time.Sleep(60 * time.Millisecond)
 		}
 	}
 	if sendEnter || trimmed == "" {
 		return exec.CommandContext(ctx, "tmux", d.args("send-keys", "-t", sessionName, "Enter")...).Run()
 	}
 	return nil
+}
+
+func submitProbeSnippet(trimmed string) string {
+	s := strings.TrimSpace(trimmed)
+	if len(s) < 12 {
+		return ""
+	}
+	if len(s) > 28 {
+		s = s[len(s)-28:]
+	}
+	return strings.TrimSpace(s)
+}
+
+func promptStillHoldsSnippet(pane, snippet string) bool {
+	if snippet == "" || strings.TrimSpace(pane) == "" {
+		return false
+	}
+	lines := strings.Split(strings.ReplaceAll(pane, "\r\n", "\n"), "\n")
+	start := len(lines) - 30
+	if start < 0 {
+		start = 0
+	}
+	tail := lines[start:]
+	promptIdx := -1
+	for i := len(tail) - 1; i >= 0; i-- {
+		t := strings.TrimSpace(tail[i])
+		if strings.HasPrefix(t, ">") || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") {
+			promptIdx = i
+			break
+		}
+	}
+	if promptIdx < 0 {
+		return false
+	}
+	for _, line := range tail[promptIdx:] {
+		if strings.Contains(line, snippet) {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildResumeCommand constructs the CLI invocation to resume an existing NativeSession ID.

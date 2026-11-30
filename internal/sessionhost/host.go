@@ -2,6 +2,7 @@
 package sessionhost
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -47,6 +48,8 @@ type Notice struct {
 	ID        string `json:"id"`
 	Reference string `json:"reference"`
 	Prompt    string `json:"prompt,omitempty"`
+	Urgent    bool   `json:"urgent,omitempty"`
+	Interrupt bool   `json:"interrupt,omitempty"`
 }
 
 func (n Notice) effectiveReference() string {
@@ -54,6 +57,13 @@ func (n Notice) effectiveReference() string {
 		return n.Reference
 	}
 	return n.Prompt
+}
+
+func (n Notice) effectivePrompt() string {
+	if strings.TrimSpace(n.Prompt) != "" {
+		return n.Prompt
+	}
+	return n.Reference
 }
 
 func (n Notice) toAdapter() ap.Notice {
@@ -133,6 +143,7 @@ type State struct {
 	FreezeReason       string                 `json:"freeze_reason,omitempty"`
 	FrozenPIDs         []int                  `json:"frozen_pids,omitempty"`
 	PreFreezeFence     string                 `json:"pre_freeze_fence,omitempty"`
+	WaitSubscribers    int                    `json:"wait_subscribers,omitempty"`
 }
 
 type Config struct {
@@ -197,9 +208,17 @@ type Host struct {
 	// debugRegistry, debugEffects and debugNotify are private composition
 	// seams that survive debug custody replacement. No production adapter or
 	// sink is installed here; nil keeps native text/answer effects unsupported.
-	debugRegistry debugRegistry
-	debugEffects  debugEffector
-	debugNotify   func(debugNotification)
+	debugRegistry   debugRegistry
+	debugEffects    debugEffector
+	debugNotify     func(debugNotification)
+	waitMu                  sync.Mutex
+	waitSubs                map[uint64]chan struct{}
+	waitNextID              uint64
+	waitDeliverySeq         uint64
+	waitDelivering          bool
+	headlessRunnerWatermark int
+	headlessLogPath         string
+	headlessLogWatermark    int64
 }
 
 func validNotice(n Notice) bool {
@@ -556,7 +575,9 @@ func (h *Host) Snapshot() State {
 	if h.debug != nil {
 		now = h.debug.now()
 	}
-	return debugPublicState(cloneState(h.state), now)
+	pub := debugPublicState(cloneState(h.state), now)
+	pub.WaitSubscribers = h.WaitSubscriberCount()
+	return pub
 }
 
 func (h *Host) Enqueue(notice Notice) (Record, error) {
@@ -564,6 +585,9 @@ func (h *Host) Enqueue(notice Notice) (Record, error) {
 }
 
 func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
+	if notice.Interrupt {
+		notice.Urgent = true
+	}
 	if !validNotice(notice) {
 		return Record{}, errors.New("invalid_notice")
 	}
@@ -600,9 +624,31 @@ func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
 		return Record{}, errors.New("queue_capacity_exceeded")
 	}
 	next := h.state
-	next.Sequence++
-	record := Record{Notice: notice, Digest: digest, Sequence: next.Sequence, State: "queued"}
-	next.Records = append(slices.Clone(next.Records), record)
+	records := slices.Clone(next.Records)
+	var record Record
+	if notice.Urgent {
+		// Insert urgent notices ahead of queued normal notices (preserving FIFO
+		// among urgent items) while keeping applied/unknown sequences immutable
+		// and renumbering only never-issued queued records so Sequence stays 1..N.
+		insertIdx := len(records)
+		for i, r := range records {
+			if r.State == "queued" && !r.Notice.Urgent {
+				insertIdx = i
+				break
+			}
+		}
+		record = Record{Notice: notice, Digest: digest, Sequence: uint64(insertIdx + 1), State: "queued"}
+		records = slices.Insert(records, insertIdx, record)
+		for i := insertIdx; i < len(records); i++ {
+			records[i].Sequence = uint64(i + 1)
+		}
+		next.Sequence = uint64(len(records))
+		next.Records = records
+	} else {
+		next.Sequence++
+		record = Record{Notice: notice, Digest: digest, Sequence: next.Sequence, State: "queued"}
+		next.Records = append(records, record)
+	}
 	if err := h.persistLocked(next); err != nil {
 		return Record{}, err
 	}
@@ -755,9 +801,10 @@ func (h *Host) deliverNext() bool {
 		response, callErr := h.client.Call(ctx, runner.Request{Op: "write", Execution: h.cfg.Execution, Epoch: epoch, Sequence: record.Sequence, Data: data})
 		if callErr == nil && response.Code == "written" {
 			var output []byte
+			offset := response.BaseOffset
 			emptyPolls := 0
 			for ctx.Err() == nil {
-				read, readErr := h.client.Call(ctx, runner.Request{Op: "read", Execution: h.cfg.Execution, Epoch: epoch, Offset: len(output)})
+				read, readErr := h.client.Call(ctx, runner.Request{Op: "read", Execution: h.cfg.Execution, Epoch: epoch, Offset: offset})
 				if readErr != nil || read.Code != "ok" {
 					break
 				}
@@ -770,10 +817,19 @@ func (h *Host) deliverNext() bool {
 					break
 				}
 				emptyPolls = 0
+				offset = read.Offset
 				output = append(output, read.Data...)
 				applied, err = h.cfg.Adapter.Applied(stripReadyPrelude(output), record.Notice.toAdapter(), h.cfg.Selection)
 				if applied || err != nil {
 					break
+				}
+			}
+			if applied && err == nil && len(output) > runner.MaxOutput/2 {
+				if nl := bytes.LastIndexByte(output, '\n'); nl >= 0 {
+					consumeTo := response.BaseOffset + nl + 1
+					if consumeTo > response.BaseOffset {
+						_, _ = h.client.Call(ctx, runner.Request{Op: "consume", Execution: h.cfg.Execution, Epoch: epoch, Offset: consumeTo})
+					}
 				}
 			}
 		}

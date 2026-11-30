@@ -262,14 +262,14 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 	h.mu.Unlock()
 
 	if hasHooks {
-		if st.State == goal.StatusCompleted && prevState != goal.StatusCompleted {
+		if (st.State == goal.StatusCompleted || st.State == goal.StatusSatisfied) && prevState != st.State {
 			h.FireWakeHooks(ctx, WakeEventGoalCompleted, fmt.Sprintf("goal-completed-%s", st.Spec.ID), st.Spec.Objective)
 		} else if st.State == goal.StatusExhausted && prevState != goal.StatusExhausted {
 			h.FireWakeHooks(ctx, WakeEventGoalStalled, fmt.Sprintf("goal-stalled-%s-%d", st.Spec.ID, st.CurrentIndex), st.LastReason)
 		} else if st.CurrentIndex > prevIdx {
 			h.FireWakeHooks(ctx, WakeEventGoalStep, fmt.Sprintf("goal-step-%s-%d", st.Spec.ID, st.CurrentIndex), st.Spec.Objective)
 		}
-		if idle && st.ActiveBackgroundWork == 0 && !shouldNudge && st.LastReason != "waiting_grace_period" {
+		if idle && st.ActiveBackgroundWork == 0 && st.LastReason != "waiting_grace_period" && st.LastReason != "nudge_cooldown" {
 			h.FireWakeHooks(ctx, WakeEventQuiescent, fmt.Sprintf("quiescent-goal-%s-step-%d", st.Spec.ID, st.CurrentIndex), "quiescent")
 		}
 	}
@@ -279,7 +279,7 @@ func (h *Host) StepGoal(ctx context.Context) (bool, goal.Status, error) {
 		mode := h.state.Mode
 		tmuxSess := h.state.TmuxSession
 		h.mu.Unlock()
-		if mode == ModeInteractive && tmuxSess != "" {
+		if (mode == ModeInteractive && tmuxSess != "") || h.HasWaitSubscribers() {
 			_, err := h.EnqueueInteractive(ctx, "goal", prompt)
 			return err == nil, st, err
 		}
@@ -405,8 +405,8 @@ func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
 
 	rctx, cancel := context.WithTimeout(ctx, h.cfg.IOTimeout)
 	defer cancel()
-	read, err := h.client.Call(rctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: 0})
-	if err != nil || read.Code != "ok" || len(read.Data) == 0 {
+	rawOut, ok := h.readRunnerBufferAll(rctx, execID, epoch)
+	if !ok || len(rawOut) == 0 {
 		return
 	}
 
@@ -423,7 +423,7 @@ func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
 			continue
 		}
 		targetNotice := next.Records[i].Notice.toAdapter()
-		cleaned := stripReadyPrelude(read.Data)
+		cleaned := stripReadyPrelude(rawOut)
 		matched := false
 		if applied, aerr := h.cfg.Adapter.Applied(cleaned, targetNotice, h.cfg.Selection); aerr == nil && applied {
 			matched = true
@@ -456,10 +456,35 @@ func (h *Host) reconcileAppliedFixtureRecords(ctx context.Context) {
 	}
 }
 
-// ReadHeadlessOutputWindow reads the trailing output window (up to 4 KiB) from
-// a headless runner buffer and/or the latest *-exec.log in StateDir so the
-// 1-second supervision loop can run EvaluateUnstuck (e.g. policy-refusal
-// detection and WakeEventInterventionNeeded hooks) even without a tmux session.
+func (h *Host) readRunnerBufferAll(ctx context.Context, execID string, epoch uint64) ([]byte, bool) {
+	if h.client == nil {
+		return nil, false
+	}
+	st, err := h.client.Call(ctx, runner.Request{Op: "status", Execution: execID})
+	if err != nil || st.Code != "ok" || st.Overflow || st.Offset <= st.BaseOffset {
+		return nil, false
+	}
+	offset := st.BaseOffset
+	target := st.Offset
+	var buf []byte
+	for offset < target && len(buf) < runner.MaxOutput && ctx.Err() == nil {
+		read, rerr := h.client.Call(ctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: offset})
+		if rerr != nil || read.Code != "ok" || len(read.Data) == 0 {
+			break
+		}
+		buf = append(buf, read.Data...)
+		offset = read.Offset
+		if read.AtTail {
+			break
+		}
+	}
+	return buf, len(buf) > 0
+}
+
+// ReadHeadlessOutputWindow reads ONLY newly appended bytes (up to 4 KiB) since
+// the last watermark from a headless runner buffer and/or the latest *-exec.log
+// in StateDir so the 1-second supervision loop runs EvaluateUnstuck on fresh
+// errors/refusals without ever re-triggering on historical already-handled lines.
 func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
 	h.mu.Lock()
 	if h.ctx.Err() != nil || h.err != nil || h.state.Frozen {
@@ -470,22 +495,52 @@ func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
 	epoch := h.state.Epoch
 	stateDir := h.cfg.StateDir
 	hasClient := h.client != nil
+	runnerWM := h.headlessRunnerWatermark
+	logPathWM := h.headlessLogPath
+	logOffWM := h.headlessLogWatermark
 	h.mu.Unlock()
 
 	const maxTail = 4096
 	var out string
+	newRunnerWM := runnerWM
 	if hasClient {
 		rctx, cancel := context.WithTimeout(ctx, h.cfg.IOTimeout)
-		read, err := h.client.Call(rctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: 0})
-		cancel()
-		if err == nil && read.Code == "ok" && len(read.Data) > 0 {
-			data := read.Data
-			if len(data) > maxTail {
-				data = data[len(data)-maxTail:]
+		st, err := h.client.Call(rctx, runner.Request{Op: "status", Execution: execID})
+		if err == nil && st.Code == "ok" && !st.Overflow {
+			if st.BaseOffset > newRunnerWM {
+				newRunnerWM = st.BaseOffset
 			}
-			out = string(data)
+			if st.Offset > newRunnerWM {
+				var buf []byte
+				off := newRunnerWM
+				for off < st.Offset && rctx.Err() == nil {
+					read, rerr := h.client.Call(rctx, runner.Request{Op: "read", Execution: execID, Epoch: epoch, Offset: off})
+					if rerr != nil || read.Code != "ok" || len(read.Data) == 0 {
+						break
+					}
+					buf = append(buf, read.Data...)
+					if len(buf) > maxTail*2 {
+						buf = buf[len(buf)-maxTail:]
+					}
+					off = read.Offset
+					if read.AtTail {
+						break
+					}
+				}
+				newRunnerWM = off
+				if len(buf) > maxTail {
+					buf = buf[len(buf)-maxTail:]
+				}
+				if filtered := filterHeadlessUnstuckLines(string(buf), true); filtered != "" {
+					out = filtered
+				}
+			}
 		}
+		cancel()
 	}
+
+	newLogPath := logPathWM
+	newLogOff := logOffWM
 	if stateDir != "" {
 		if matches, err := filepath.Glob(filepath.Join(stateDir, "*-exec.log")); err == nil && len(matches) > 0 {
 			latestPath := ""
@@ -499,16 +554,26 @@ func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
 			if latestPath != "" {
 				if f, err := os.Open(latestPath); err == nil {
 					if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
-						off := fi.Size() - maxTail
-						if off < 0 {
-							off = 0
+						size := fi.Size()
+						if latestPath != newLogPath || size < newLogOff {
+							newLogPath = latestPath
+							newLogOff = 0
 						}
-						buf := make([]byte, fi.Size()-off)
-						if n, _ := f.ReadAt(buf, off); n > 0 {
-							if out != "" {
-								out += "\n"
+						if size > newLogOff {
+							off := newLogOff
+							if size-off > maxTail {
+								off = size - maxTail
 							}
-							out += string(buf[:n])
+							buf := make([]byte, size-off)
+							if n, _ := f.ReadAt(buf, off); n > 0 {
+								newLogOff = off + int64(n)
+								if filtered := filterHeadlessUnstuckLines(string(buf[:n]), false); filtered != "" {
+									if out != "" {
+										out += "\n"
+									}
+									out += filtered
+								}
+							}
 						}
 					}
 					_ = f.Close()
@@ -516,7 +581,40 @@ func (h *Host) ReadHeadlessOutputWindow(ctx context.Context) string {
 			}
 		}
 	}
+
+	h.mu.Lock()
+	if newRunnerWM > h.headlessRunnerWatermark {
+		h.headlessRunnerWatermark = newRunnerWM
+	}
+	if newLogPath != "" {
+		if newLogPath != h.headlessLogPath || newLogOff < h.headlessLogWatermark || newLogOff > h.headlessLogWatermark {
+			h.headlessLogPath = newLogPath
+			h.headlessLogWatermark = newLogOff
+		}
+	}
+	h.mu.Unlock()
 	return strings.TrimSpace(out)
+}
+
+func filterHeadlessUnstuckLines(raw string, skipFixtureJSON bool) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var kept []string
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if skipFixtureJSON && (t == `{"kind":"ready"}` || (strings.HasPrefix(t, `{"kind":"applied",`) && strings.HasSuffix(t, "}"))) {
+			continue
+		}
+		// Skip markdown bullet/quote/table/heading prose lines quoting error text in backticks
+		cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "⏺"), "•"))
+		if strings.Contains(cleaned, "`") && (strings.HasPrefix(cleaned, "- ") || strings.HasPrefix(cleaned, "* ") || strings.HasPrefix(cleaned, "1.") || strings.HasPrefix(cleaned, "2.") || strings.HasPrefix(cleaned, "3.") || strings.HasPrefix(cleaned, "|") || strings.HasPrefix(cleaned, "#") || strings.HasPrefix(cleaned, ">")) {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func stripReadyPrelude(data []byte) []byte {

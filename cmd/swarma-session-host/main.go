@@ -69,7 +69,7 @@ func ensureIsolatedAgyAppData(stateDir string, env []string) []string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: archon-sanctuary start|serve|list|guide|status|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
+		fail("usage: archon-sanctuary start|serve|list|guide|status|wait|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
 	case "start":
@@ -82,6 +82,8 @@ func main() {
 		guideCmd(os.Args[2:])
 	case "status":
 		cliCall(os.Args[2:], "status")
+	case "wait":
+		waitCmd(os.Args[2:])
 	case "observe":
 		cliCall(os.Args[2:], "observe")
 	case "enqueue", "send":

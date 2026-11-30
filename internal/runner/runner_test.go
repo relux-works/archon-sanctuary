@@ -499,3 +499,36 @@ func TestCollectorReadFailureClosesTransport(t *testing.T) {
 		t.Fatal("read failure left transport eligible")
 	}
 }
+
+// SPEC-005 V7: runner write admits 16 KiB+ (up to MaxWrite=32 KiB) payloads
+// without truncating or failing with write_refused, while refusing >MaxWrite.
+func TestLargeWritePayloadUpToMaxWrite(t *testing.T) {
+	cfg := testConfig(t, "echo")
+	server, err := startTestRunner(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	client := testClient(t, cfg)
+	call(t, client, Request{Op: "claim", Execution: cfg.Execution, Epoch: 1}, "ok")
+
+	payload := append(bytes.Repeat([]byte("A"), 20*1024), '\n')
+	call(t, client, Request{Op: "write", Execution: cfg.Execution, Epoch: 1, Sequence: 1, Data: payload}, "written")
+
+	var got []byte
+	offset := 0
+	for len(got) < len(payload) {
+		r := call(t, client, Request{Op: "read", Execution: cfg.Execution, Epoch: 1, Offset: offset}, "ok")
+		if len(r.Data) == 0 {
+			t.Fatalf("unexpected empty read at offset %d", offset)
+		}
+		got = append(got, r.Data...)
+		offset = r.Offset
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("echoed 20 KiB payload mismatch: got %d bytes want %d bytes", len(got), len(payload))
+	}
+	// Negative control: > MaxWrite is refused cleanly
+	tooBig := bytes.Repeat([]byte("B"), MaxWrite+1)
+	call(t, client, Request{Op: "write", Execution: cfg.Execution, Epoch: 1, Sequence: 2, Data: tooBig}, "write_refused")
+}

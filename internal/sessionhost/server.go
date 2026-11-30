@@ -15,26 +15,29 @@ import (
 )
 
 type Request struct {
-	Op        ControlOperation `json:"op"`
-	Execution string           `json:"execution"`
-	Epoch     uint64           `json:"epoch"`
-	Notice    Notice           `json:"notice,omitempty"`
-	Offset    int              `json:"offset,omitempty"`
-	Goal      *GoalControl     `json:"goal,omitempty"`
-	Hook      *WakeHook        `json:"hook,omitempty"`
-	HookID    string           `json:"hook_id,omitempty"`
-	Reminder  *Reminder        `json:"reminder,omitempty"`
-	RemID     string           `json:"reminder_id,omitempty"`
-	ModelCtrl *ModelSwitchControl `json:"model_ctrl,omitempty"`
-	Mode      string              `json:"mode,omitempty"`
-	SelfToken string              `json:"self_token,omitempty"`
-	Reason    string              `json:"reason,omitempty"`
+	Op            ControlOperation    `json:"op"`
+	Execution     string              `json:"execution"`
+	Epoch         uint64              `json:"epoch"`
+	Notice        Notice              `json:"notice,omitempty"`
+	Offset        int                 `json:"offset,omitempty"`
+	Goal          *GoalControl        `json:"goal,omitempty"`
+	Hook          *WakeHook           `json:"hook,omitempty"`
+	HookID        string              `json:"hook_id,omitempty"`
+	Reminder      *Reminder           `json:"reminder,omitempty"`
+	RemID         string              `json:"reminder_id,omitempty"`
+	ModelCtrl     *ModelSwitchControl `json:"model_ctrl,omitempty"`
+	Mode          string              `json:"mode,omitempty"`
+	SelfToken     string              `json:"self_token,omitempty"`
+	Reason        string              `json:"reason,omitempty"`
+	WaitTimeoutMs int64               `json:"wait_timeout_ms,omitempty"`
 }
 
 type Response struct {
-	Code   string           `json:"code"`
-	State  State            `json:"state"`
-	Runner *runner.Response `json:"runner,omitempty"`
+	Code            string           `json:"code"`
+	State           State            `json:"state"`
+	Runner          *runner.Response `json:"runner,omitempty"`
+	WaitDelivery    *WaitDelivery    `json:"wait_delivery,omitempty"`
+	InterruptedPIDs []int            `json:"interrupted_pids,omitempty"`
 }
 
 // Serve is a fixture control endpoint. Kernel UID checks do not isolate agents
@@ -116,7 +119,7 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 			}
 		}
 	}()
-	slots := make(chan struct{}, 8)
+	slots := make(chan struct{}, 32)
 	for {
 		conn, err := listener.AcceptUnix()
 		if err != nil {
@@ -134,16 +137,29 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-slots }()
+			slotHeld := true
+			releaseSlot := func() {
+				if slotHeld {
+					slotHeld = false
+					<-slots
+				}
+			}
+			defer releaseSlot()
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(timeout))
 			uid, err := localipc.PeerUID(conn)
 			if err != nil || uid != uint32(os.Getuid()) {
 				return
 			}
+			reader := bufio.NewReaderSize(conn, localipc.MaxFrame)
 			var request Request
-			if err := localipc.Read(bufio.NewReaderSize(conn, localipc.MaxFrame), &request); err != nil {
+			if err := localipc.Read(reader, &request); err != nil {
 				localipc.Write(conn, Response{Code: "invalid_frame"})
+				return
+			}
+			if request.Op == WaitOp {
+				releaseSlot()
+				serveWaitConn(ctx, conn, reader, timeout, host, request)
 				return
 			}
 			localipc.Write(conn, execute(ctx, timeout, host, request))
@@ -158,6 +174,7 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 	}
 	var err error
 	var child *runner.Response
+	var interruptedPIDs []int
 	switch request.Op {
 	case "status", GoalStatusOp:
 		_, _, _ = host.StepGoal(ctx)
@@ -173,10 +190,32 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 			child = &result
 		}
 	case "enqueue":
-		if state.Mode == ModeInteractive && state.TmuxSession != "" {
-			_, err = host.EnqueueInteractive(ctx, "enqueue:"+request.Notice.ID, request.Notice.Prompt)
+		if state.AccessMode == AccessLocked || (state.Features != nil && !state.Features.ExternalPrompt) {
+			err = ErrAccessLocked
+			break
+		}
+		notice := request.Notice
+		if notice.Interrupt {
+			notice.Urgent = true
+		}
+		if (state.Mode == ModeInteractive && state.TmuxSession != "") || host.HasWaitSubscribers() {
+			if notice.Interrupt && !state.Frozen && !host.HasWaitSubscribers() && state.TmuxSession != "" {
+				cctx, cancel := context.WithTimeout(ctx, timeout)
+				_ = host.tmuxDriver().SendKeys(cctx, state.TmuxSession, "<Esc>")
+				cancel()
+			}
+			_, err = host.EnqueueInteractiveWithPriority(ctx, "enqueue:"+notice.ID, notice.effectivePrompt(), notice.Urgent)
 		} else {
-			_, err = host.Enqueue(request.Notice)
+			if notice.Interrupt && !state.Frozen {
+				if !validNotice(notice) {
+					err = errors.New("invalid_notice")
+					break
+				}
+				cctx, cancel := context.WithTimeout(ctx, max(timeout, 2*time.Second))
+				interruptedPIDs = host.PreemptHeadlessTurn(cctx)
+				cancel()
+			}
+			_, err = host.Enqueue(notice)
 		}
 	case "hold":
 		err = host.Fence(false)
@@ -274,7 +313,7 @@ func execute(ctx context.Context, timeout time.Duration, host *Host, request Req
 			code = "stop_unknown"
 		}
 	}
-	return Response{Code: code, State: host.Snapshot(), Runner: child}
+	return Response{Code: code, State: host.Snapshot(), Runner: child, InterruptedPIDs: interruptedPIDs}
 }
 
 func Call(ctx context.Context, socket string, request Request) (Response, error) {

@@ -24,11 +24,15 @@ archon-sanctuary guide
 ```bash
 archon-sanctuary list
 archon-sanctuary status --execution <id>
-archon-sanctuary send --execution <id> --prompt "<arbitrary prompt>"
+archon-sanctuary wait --execution <id> --timeout 30m --format text
+archon-sanctuary send --execution <id> --prompt "<arbitrary prompt>" [--urgent] [--interrupt]
 archon-sanctuary switch-mode --execution <id> --mode interactive
 archon-sanctuary attach --execution <id>
 archon-sanctuary rules list | add | test
 ```
+
+- **Tier 1 Reactive Wait (`wait`)**: Interactive sessions can run `archon-sanctuary wait --execution <id> --timeout 30m --format text` as a background task to receive notices/WakeHooks out-of-band over `host.sock` with atomic ACK and zero TUI input-box intrusion (exits `0` on delivery, `124` on timeout). Without a live `wait` subscriber, Sanctuary falls back to Tier 2 (Empty-Input Draft Guard + atomic `tmux load-buffer` / `paste-buffer -d -p`).
+- **Urgent Preemption (`--urgent` / `--interrupt`)**: `--urgent` prioritizes a notice ahead of normal queued backlog and wakes `wait` subscribers immediately; `--interrupt` additionally preempts runaway headless turn descendants (`URGENT STOP`).
 
 ## 3. Two-Tier Fleet Model Hierarchy & Per-Session `ANTIGRAVITY_APP_DATA_DIR` Isolation
 
