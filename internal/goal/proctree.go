@@ -97,8 +97,10 @@ func checkAxiloomStoryDone(ctx context.Context, storyKey, workDir string) bool {
 	bins := []string{"axiloom"}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		bins = append([]string{
-			"/Users/alexis/src/relux-works/axiloom-client/bin/axiloom",
+			home + "/.haligward/global/bin/axiloom",
+			home + "/.archon/global/bin/axiloom",
 			home + "/.curator/global/bin/axiloom",
+			home + "/.local/bin/axiloom",
 		}, bins...)
 	}
 	var bin string

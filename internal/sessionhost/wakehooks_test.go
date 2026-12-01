@@ -447,3 +447,251 @@ func TestWakeHookDeliveryFailureLoggedAndRecorded(t *testing.T) {
 		}
 	}
 }
+
+func TestWakeHookTransientHostUnavailableRecoversWithBackoff(t *testing.T) {
+	restoreRetry := sessionhost.SetWakeHookRetryBackoff([]time.Duration{
+		25 * time.Millisecond,
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		150 * time.Millisecond,
+	})
+	t.Cleanup(restoreRetry)
+
+	var logBuf syncBuffer
+	restoreLog := sessionhost.SetWakeHookLogOutput(&logBuf)
+	t.Cleanup(restoreLog)
+
+	homeDir, err := os.MkdirTemp("/tmp", "wh-retry-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	if err := os.Chmod(homeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	peerDir := filepath.Join(homeDir, "sessions", "late-peer")
+	if err := os.MkdirAll(peerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	peerSock := filepath.Join(peerDir, "host.sock")
+
+	// Start with a stale socket file (connection refused) to simulate post-reboot race.
+	staleLn, err := localipc.Listen(peerSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleLn.SetUnlinkOnClose(false)
+	_ = staleLn.Close()
+
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "source-retry")
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, cfg)
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "wh-reboot-recovery",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "late-peer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var received []sessionhost.Notice
+	serverStarted := make(chan struct{})
+	serverDone := make(chan struct{})
+	var liveLn *net.UnixListener
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_ = os.Remove(peerSock)
+		ln, lerr := localipc.Listen(peerSock)
+		if lerr != nil {
+			close(serverStarted)
+			close(serverDone)
+			return
+		}
+		mu.Lock()
+		liveLn = ln
+		mu.Unlock()
+		close(serverStarted)
+		defer close(serverDone)
+		for {
+			conn, aerr := ln.AcceptUnix()
+			if aerr != nil {
+				return
+			}
+			go func(c *net.UnixConn) {
+				defer c.Close()
+				var req sessionhost.Request
+				if rerr := localipc.Read(bufio.NewReaderSize(c, localipc.MaxFrame), &req); rerr != nil {
+					return
+				}
+				if req.Op == "enqueue" {
+					mu.Lock()
+					received = append(received, req.Notice)
+					mu.Unlock()
+				}
+				_ = localipc.Write(c, sessionhost.Response{
+					Code: "ok",
+					State: sessionhost.State{
+						Version:    1,
+						Execution:  "late-peer",
+						Epoch:      7,
+						Fence:      "open",
+						InputState: sessionhost.InputIdle,
+					},
+				})
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		<-serverStarted
+		mu.Lock()
+		if liveLn != nil {
+			_ = liveLn.Close()
+		}
+		mu.Unlock()
+		<-serverDone
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if fired := h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "reboot-trig-1", "post-reboot ready"); fired != 1 {
+		t.Fatalf("expected 1 fired hook, got %d", fired)
+	}
+
+	mu.Lock()
+	gotCount := len(received)
+	mu.Unlock()
+	if gotCount != 1 {
+		t.Fatalf("expected 1 enqueued notice after transient recovery, got %d (log=%s)", gotCount, logBuf.String())
+	}
+	for _, wh := range h.ListWakeHooks() {
+		if wh.ID == "wh-reboot-recovery" && wh.LastDeliveryError != "" {
+			t.Fatalf("expected empty LastDeliveryError after retry recovery, got %q", wh.LastDeliveryError)
+		}
+	}
+	if !strings.Contains(logBuf.String(), "wakehook delivery recovered:") {
+		t.Fatalf("expected recovery log line, got:\n%s", logBuf.String())
+	}
+}
+
+func TestWakeHookNonTransientDoesNotRetry(t *testing.T) {
+	restoreRetry := sessionhost.SetWakeHookRetryBackoff([]time.Duration{
+		500 * time.Millisecond,
+		500 * time.Millisecond,
+	})
+	t.Cleanup(restoreRetry)
+
+	homeDir, err := os.MkdirTemp("/tmp", "wh-nontrans-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	_ = os.Chmod(homeDir, 0700)
+
+	peerDir := filepath.Join(homeDir, "sessions", "locked-only")
+	if err := os.MkdirAll(peerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := localipc.Listen(filepath.Join(peerDir, "host.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	enqueueCalls := 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, aerr := ln.AcceptUnix()
+			if aerr != nil {
+				return
+			}
+			go func(c *net.UnixConn) {
+				defer c.Close()
+				var req sessionhost.Request
+				if localipc.Read(bufio.NewReaderSize(c, localipc.MaxFrame), &req) != nil {
+					return
+				}
+				code := "ok"
+				if req.Op == "enqueue" {
+					mu.Lock()
+					enqueueCalls++
+					mu.Unlock()
+					code = "access_locked"
+				}
+				_ = localipc.Write(c, sessionhost.Response{
+					Code: code,
+					State: sessionhost.State{Version: 1, Execution: "locked-only", Epoch: 1, Fence: "open", InputState: sessionhost.InputIdle},
+				})
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close(); <-done })
+
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "source-nt")
+	_ = os.MkdirAll(cfg.StateDir, 0700)
+	h := openHost(t, cfg)
+	_, _ = h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "wh-no-retry",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "locked-only",
+	})
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "nt-1", "locked")
+	elapsed := time.Since(start)
+	mu.Lock()
+	calls := enqueueCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected non-transient access_locked to make exactly 1 enqueue attempt, got %d", calls)
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("non-transient failure unexpectedly waited %v", elapsed)
+	}
+}
+
+func TestWakeHookRetryAbortsImmediatelyOnShutdown(t *testing.T) {
+	restoreRetry := sessionhost.SetWakeHookRetryBackoff([]time.Duration{
+		5 * time.Second,
+		5 * time.Second,
+		5 * time.Second,
+	})
+	t.Cleanup(restoreRetry)
+
+	homeDir, err := os.MkdirTemp("/tmp", "wh-shutdown-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	_ = os.Chmod(homeDir, 0700)
+
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "source-shutdown")
+	_ = os.MkdirAll(cfg.StateDir, 0700)
+	h := openHost(t, cfg)
+	_, _ = h.AddWakeHook(sessionhost.WakeHook{
+		ID:              "wh-shutdown",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "never-arrives",
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "shut-1", "shutting down")
+	elapsed := time.Since(start)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("FireWakeHooks blocked shutdown for %v (want <500ms)", elapsed)
+	}
+}

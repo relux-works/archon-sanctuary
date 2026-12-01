@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
@@ -19,7 +20,170 @@ import (
 var (
 	wakeLogMu     sync.Mutex
 	wakeLogOutput io.Writer = os.Stderr
+
+	wakeRetryMu      sync.RWMutex
+	wakeRetryBackoff = []time.Duration{
+		250 * time.Millisecond,
+		500 * time.Millisecond,
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+	}
 )
+
+// SetWakeHookRetryBackoff overrides the bounded retry backoff schedule used by
+// FireWakeHooks for transient target delivery failures (host_unavailable,
+// connection refused, mid-restart reset/EOF, or epoch_mismatch) and returns a
+// restore function. Passing nil resets to the default schedule.
+func SetWakeHookRetryBackoff(delays []time.Duration) func() {
+	wakeRetryMu.Lock()
+	prev := slices.Clone(wakeRetryBackoff)
+	if delays == nil {
+		wakeRetryBackoff = []time.Duration{
+			250 * time.Millisecond,
+			500 * time.Millisecond,
+			1 * time.Second,
+			2 * time.Second,
+			4 * time.Second,
+		}
+	} else {
+		wakeRetryBackoff = slices.Clone(delays)
+	}
+	wakeRetryMu.Unlock()
+	return func() {
+		wakeRetryMu.Lock()
+		wakeRetryBackoff = prev
+		wakeRetryMu.Unlock()
+	}
+}
+
+func currentWakeHookRetryBackoff() []time.Duration {
+	wakeRetryMu.RLock()
+	defer wakeRetryMu.RUnlock()
+	return slices.Clone(wakeRetryBackoff)
+}
+
+func logWakeHookInfo(execID, hookID, event, detail string) {
+	wakeLogMu.Lock()
+	w := wakeLogOutput
+	wakeLogMu.Unlock()
+	if w == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "[haligward-sanctuary] wakehook delivery recovered: execution=%s hook=%s event=%s %s\n", execID, hookID, event, detail)
+}
+
+// isTransientWakeHookTransportError reports whether a WakeHook target IPC error
+// is a transient transport/startup failure (e.g. target host restarting or not
+// yet bound after reboot) that merits bounded backoff retry.
+func isTransientWakeHookTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return msg == "host_unavailable" ||
+		msg == "host_request_unknown" ||
+		msg == "host_response_unknown" ||
+		strings.Contains(msg, "host_unavailable") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "no such file or directory")
+}
+
+func isTransientWakeHookCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "host_unavailable", "epoch_mismatch":
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepWakeRetry(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		// Leave headroom so bounded retries preserve the concrete transport error
+		// instead of exhausting the caller's deadline into DeadlineExceeded.
+		if time.Until(deadline) <= delay+150*time.Millisecond {
+			return false
+		}
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func deliverWakeHookTarget(ctx context.Context, homeDir, execID string, wh WakeHook, event, msg string) string {
+	targetPaths := ResolveSessionPaths(homeDir, wh.TargetExecution, "", "", "")
+	backoffs := currentWakeHookRetryBackoff()
+	maxAttempts := len(backoffs) + 1
+	var lastErr string
+	attempts := 0
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			if lastErr == "" {
+				lastErr = fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, ctx.Err())
+			}
+			break
+		}
+		attempts = attempt + 1
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
+		transient := false
+		if err != nil {
+			lastErr = fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, err)
+			transient = isTransientWakeHookTransportError(err)
+		} else if stResp.Code != "ok" {
+			lastErr = fmt.Sprintf("target_execution=%s status_code=%s", wh.TargetExecution, stResp.Code)
+			transient = isTransientWakeHookCode(stResp.Code)
+		} else {
+			noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
+			enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
+				Op:        "enqueue",
+				Execution: stResp.State.Execution,
+				Epoch:     stResp.State.Epoch,
+				Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
+			})
+			if enqErr != nil {
+				lastErr = fmt.Sprintf("target_execution=%s enqueue_error=%v", wh.TargetExecution, enqErr)
+				transient = isTransientWakeHookTransportError(enqErr)
+			} else if enqResp.Code != "ok" {
+				lastErr = fmt.Sprintf("target_execution=%s enqueue_code=%s", wh.TargetExecution, enqResp.Code)
+				transient = isTransientWakeHookCode(enqResp.Code)
+			} else {
+				cancel()
+				if attempts > 1 {
+					logWakeHookInfo(execID, wh.ID, event, fmt.Sprintf("target_execution=%s attempts=%d", wh.TargetExecution, attempts))
+				}
+				return ""
+			}
+		}
+		cancel()
+		if !transient || attempt >= len(backoffs) {
+			break
+		}
+		if !sleepWakeRetry(ctx, backoffs[attempt]) {
+			break
+		}
+	}
+	if attempts > 1 && lastErr != "" {
+		return fmt.Sprintf("%s attempts=%d", lastErr, attempts)
+	}
+	return lastErr
+}
 
 // SetWakeHookLogOutput redirects WakeHook delivery diagnostics (defaulting to
 // os.Stderr / host.log) and returns a restore function.
@@ -261,130 +425,133 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 	_ = h.persistLocked(next)
 	h.mu.Unlock()
 
-	deliveryResults := make(map[string]string, len(toFire))
-	for _, wh := range toFire {
-		msg := wh.PromptTemplate
-		if msg == "" {
-			msg = fmt.Sprintf("[Sanctuary WakeHook %s] session=%s event=%s goal_state=%s step=%d %s",
-				wh.ID, execID, event, goalStatus, goalStep, detail)
-		} else if (event == WakeEventInterventionNeeded || event == WakeEventUnstuck) && detail != "" && !strings.Contains(msg, detail) {
-			msg = fmt.Sprintf("%s\n[Sanctuary %s] session=%s %s", msg, event, execID, detail)
-		}
-		var errs []string
-		if wh.TargetExecution != "" {
-			homeDir := ""
-			if h.cfg.StateDir != "" {
-				homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
+	deliverCtx, cancelDeliver := context.WithCancel(ctx)
+	stopHostWatch := context.AfterFunc(h.ctx, cancelDeliver)
+	defer func() {
+		stopHostWatch()
+		cancelDeliver()
+	}()
+
+	type hookResult struct {
+		id     string
+		errMsg string
+	}
+	resultsSlice := make([]hookResult, len(toFire))
+	var wg sync.WaitGroup
+	for idx, wh := range toFire {
+		wg.Add(1)
+		go func(i int, wh WakeHook) {
+			defer wg.Done()
+			msg := wh.PromptTemplate
+			if msg == "" {
+				msg = fmt.Sprintf("[Sanctuary WakeHook %s] session=%s event=%s goal_state=%s step=%d %s",
+					wh.ID, execID, event, goalStatus, goalStep, detail)
+			} else if (event == WakeEventInterventionNeeded || event == WakeEventUnstuck) && detail != "" && !strings.Contains(msg, detail) {
+				msg = fmt.Sprintf("%s\n[Sanctuary %s] session=%s %s", msg, event, execID, detail)
 			}
-			targetPaths := ResolveSessionPaths(homeDir, wh.TargetExecution, "", "", "")
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, err))
-			} else if stResp.Code != "ok" {
-				errs = append(errs, fmt.Sprintf("target_execution=%s status_code=%s", wh.TargetExecution, stResp.Code))
-			} else {
-				noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
-				enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
-					Op:        "enqueue",
-					Execution: stResp.State.Execution,
-					Epoch:     stResp.State.Epoch,
-					Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
-				})
-				if enqErr != nil {
-					errs = append(errs, fmt.Sprintf("target_execution=%s enqueue_error=%v", wh.TargetExecution, enqErr))
-				} else if enqResp.Code != "ok" {
-					errs = append(errs, fmt.Sprintf("target_execution=%s enqueue_code=%s", wh.TargetExecution, enqResp.Code))
+			var errs []string
+			if wh.TargetExecution != "" {
+				homeDir := ""
+				if h.cfg.StateDir != "" {
+					homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
+				}
+				if targetErr := deliverWakeHookTarget(deliverCtx, homeDir, execID, wh, event, msg); targetErr != "" {
+					errs = append(errs, targetErr)
 				}
 			}
-			cancel()
-		}
-		if wh.TmuxSession != "" {
-			homeDir := DefaultHomeDir()
-			if h.cfg.StateDir != "" {
-				homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
-			}
-			skipTmux := false
-			if _, err := os.Stat(filepath.Join(homeDir, "frozen-tmux.json")); err == nil {
-				skipTmux = true
-			}
-			if !skipTmux {
-				if _, err := os.Stat(filepath.Join(homeDir, "sessions", wh.TmuxSession, "frozen-fallback.json")); err == nil {
+			if wh.TmuxSession != "" {
+				homeDir := DefaultHomeDir()
+				if h.cfg.StateDir != "" {
+					homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))
+				}
+				skipTmux := false
+				if _, err := os.Stat(filepath.Join(homeDir, "frozen-tmux.json")); err == nil {
 					skipTmux = true
 				}
-			}
-			if !skipTmux && wh.TargetExecution == "" {
-				targetPaths := ResolveSessionPaths(homeDir, wh.TmuxSession, "", "", "")
-				cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
-				if err == nil && stResp.Code == "ok" {
-					if stResp.State.Frozen {
+				if !skipTmux {
+					if _, err := os.Stat(filepath.Join(homeDir, "sessions", wh.TmuxSession, "frozen-fallback.json")); err == nil {
 						skipTmux = true
-					} else {
-						noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
-						enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
-							Op:        "enqueue",
-							Execution: stResp.State.Execution,
-							Epoch:     stResp.State.Epoch,
-							Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
-						})
-						if enqErr == nil && enqResp.Code == "ok" {
+					}
+				}
+				if !skipTmux && wh.TargetExecution == "" {
+					targetPaths := ResolveSessionPaths(homeDir, wh.TmuxSession, "", "", "")
+					cctx, cancel := context.WithTimeout(deliverCtx, 2*time.Second)
+					stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
+					if err == nil && stResp.Code == "ok" {
+						if stResp.State.Frozen {
 							skipTmux = true
-						} else if enqErr != nil {
-							logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_error=%v (falling back to tmux)", wh.TmuxSession, enqErr))
 						} else {
-							logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_code=%s (falling back to tmux)", wh.TmuxSession, enqResp.Code))
+							noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
+							enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
+								Op:        "enqueue",
+								Execution: stResp.State.Execution,
+								Epoch:     stResp.State.Epoch,
+								Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
+							})
+							if enqErr == nil && enqResp.Code == "ok" {
+								skipTmux = true
+							} else if enqErr != nil {
+								logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_error=%v (falling back to tmux)", wh.TmuxSession, enqErr))
+							} else {
+								logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s enqueue_code=%s (falling back to tmux)", wh.TmuxSession, enqResp.Code))
+							}
+						}
+					} else if err != nil && err.Error() != "host_unavailable" {
+						logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s status_error=%v (falling back to tmux)", wh.TmuxSession, err))
+					}
+					cancel()
+				}
+				if !skipTmux {
+					cctx, cancel := context.WithTimeout(deliverCtx, 5*time.Second)
+					drv := h.tmuxDriver()
+					pane, perr := drv.CapturePane(cctx, wh.TmuxSession)
+					if perr != nil {
+						errs = append(errs, fmt.Sprintf("tmux_session=%s capture_error=%v", wh.TmuxSession, perr))
+					} else if strings.TrimSpace(pane) == "" || func() bool { r, _ := IsTmuxInputReady(pane); return r }() {
+						flatMsg := strings.Join(strings.Fields(msg), " ")
+						if flatMsg != "" {
+							if derr := deliverTmuxMessage(cctx, drv, wh.TmuxSession, wh.ID, flatMsg); derr != nil {
+								errs = append(errs, fmt.Sprintf("tmux_session=%s deliver_error=%v", wh.TmuxSession, derr))
+							}
 						}
 					}
-				} else if err != nil && err.Error() != "host_unavailable" {
-					logWakeHookError(execID, wh.ID, event, fmt.Sprintf("tmux_host=%s status_error=%v (falling back to tmux)", wh.TmuxSession, err))
+					cancel()
+				}
+			}
+			if wh.Command != "" {
+				cctx, cancel := context.WithTimeout(deliverCtx, 5*time.Second)
+				cmd := exec.CommandContext(cctx, "sh", "-c", wh.Command)
+				cmd.Env = os.Environ()
+				for _, prefix := range []string{"HALIGWARD_WAKE_", "ARCHON_WAKE_"} {
+					cmd.Env = append(cmd.Env,
+						prefix+"EXECUTION="+execID,
+						fmt.Sprintf("%sEPOCH=%d", prefix, epoch),
+						prefix+"EVENT="+event,
+						prefix+"GOAL_STATUS="+goalStatus,
+						fmt.Sprintf("%sSTEP=%d", prefix, goalStep),
+						prefix+"MESSAGE="+msg,
+					)
+				}
+				if cerr := cmd.Run(); cerr != nil {
+					errs = append(errs, fmt.Sprintf("command_error=%v", cerr))
 				}
 				cancel()
 			}
-			if !skipTmux {
-				cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				drv := h.tmuxDriver()
-				pane, perr := drv.CapturePane(cctx, wh.TmuxSession)
-				if perr != nil {
-					errs = append(errs, fmt.Sprintf("tmux_session=%s capture_error=%v", wh.TmuxSession, perr))
-				} else if strings.TrimSpace(pane) == "" || func() bool { r, _ := IsTmuxInputReady(pane); return r }() {
-					flatMsg := strings.Join(strings.Fields(msg), " ")
-					if flatMsg != "" {
-						if derr := deliverTmuxMessage(cctx, drv, wh.TmuxSession, wh.ID, flatMsg); derr != nil {
-							errs = append(errs, fmt.Sprintf("tmux_session=%s deliver_error=%v", wh.TmuxSession, derr))
-						}
-					}
-				}
-				cancel()
+			errSummary := strings.Join(errs, "; ")
+			if len(errSummary) > 256 {
+				errSummary = errSummary[:256]
 			}
-		}
-		if wh.Command != "" {
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			cmd := exec.CommandContext(cctx, "sh", "-c", wh.Command)
-			cmd.Env = os.Environ()
-			for _, prefix := range []string{"HALIGWARD_WAKE_", "ARCHON_WAKE_"} {
-				cmd.Env = append(cmd.Env,
-					prefix+"EXECUTION="+execID,
-					fmt.Sprintf("%sEPOCH=%d", prefix, epoch),
-					prefix+"EVENT="+event,
-					prefix+"GOAL_STATUS="+goalStatus,
-					fmt.Sprintf("%sSTEP=%d", prefix, goalStep),
-					prefix+"MESSAGE="+msg,
-				)
+			if errSummary != "" {
+				logWakeHookError(execID, wh.ID, event, errSummary)
 			}
-			if cerr := cmd.Run(); cerr != nil {
-				errs = append(errs, fmt.Sprintf("command_error=%v", cerr))
-			}
-			cancel()
-		}
-		errSummary := strings.Join(errs, "; ")
-		if len(errSummary) > 256 {
-			errSummary = errSummary[:256]
-		}
-		if errSummary != "" {
-			logWakeHookError(execID, wh.ID, event, errSummary)
-		}
-		deliveryResults[wh.ID] = errSummary
+			resultsSlice[i] = hookResult{id: wh.ID, errMsg: errSummary}
+		}(idx, wh)
+	}
+	wg.Wait()
+
+	deliveryResults := make(map[string]string, len(resultsSlice))
+	for _, r := range resultsSlice {
+		deliveryResults[r.id] = r.errMsg
 	}
 	h.recordWakeHookDeliveryErrors(deliveryResults)
 	return len(toFire)

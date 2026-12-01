@@ -156,7 +156,7 @@ func splitCommandArgs(s string) ([]string, error) {
 // Main runs the CLI against os.Args and exits the process on failure.
 func Main() {
 	if len(os.Args) < 2 {
-		fail("usage: haligward-sanctuary start|serve|list|guide|status|inspect|features|wait|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
+		fail("usage: haligward-sanctuary start|serve|list|doctor|guide|status|inspect|features|wait|enqueue|send|observe|stop|request|rules|goal|hooks|reminders|model|freeze|unfreeze|switch-mode|attach [flags]", 2)
 	}
 	switch os.Args[1] {
 	case "__nop-runner":
@@ -167,6 +167,8 @@ func Main() {
 		os.Exit(serve(os.Args[2:], false))
 	case "list":
 		listCmd(os.Args[2:])
+	case "doctor":
+		doctorCmd(os.Args[2:])
 	case "guide":
 		guideCmd(os.Args[2:])
 	case "status":

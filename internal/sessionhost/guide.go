@@ -112,7 +112,9 @@ func RenderGuide(st State) string {
 	b.WriteString("  - Front-of-queue + immediate `wait` wakeup: `haligward-sanctuary enqueue --execution <id> --urgent --prompt \"<message>\"`\n")
 	b.WriteString("  - Preempt a runaway busy turn (`URGENT STOP`): `haligward-sanctuary enqueue --execution <id> --urgent --interrupt --prompt \"URGENT STOP: <reason>\"`\n\n")
 
-	b.WriteString("## Fleet Freeze & Unfreeze (`SIGSTOP`/`SIGCONT` + Queue Hold for Safe VPN Switching)\n\n")
+	b.WriteString("## Fleet Freeze, Unfreeze & Diagnostics (`doctor`)\n\n")
+	b.WriteString("- Audit active `host.sock` liveness, WakeHook reachability/errors, and broken session symlinks (e.g. `gemini-dir/antigravity-cli`):\n")
+	b.WriteString("  - `haligward-sanctuary doctor [--active-only] [--execution <id>] [--json] [--strict]`\n")
 	b.WriteString("- Freeze all supervised sessions (and standalone tmux agent panes) except CTO before switching VPNs so zero API requests, WakeHooks, or reminders fire:\n")
 	b.WriteString("  - `haligward-sanctuary freeze --all --except cto --reason \"vpn_switch\"`\n")
 	b.WriteString("  - `haligward-sanctuary freeze --all` (or `--execution <id>`)\n")
