@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -41,26 +41,26 @@ func (b *syncBuffer) String() string {
 func TestSpec006_V1_FeatureTogglePersistenceAndPrecedence(t *testing.T) {
 	home := t.TempDir()
 
-	// Default is "tmux"
+	// Default is "native" (Phase C.2: native Sanctuary client is first-class default)
 	cfg, err := sessionhost.LoadGlobalConfig(home)
 	if err != nil {
 		t.Fatalf("LoadGlobalConfig default: %v", err)
 	}
-	if cfg.Features.InteractiveBackend != sessionhost.BackendTmux {
-		t.Fatalf("expected default interactive_backend=tmux, got %q", cfg.Features.InteractiveBackend)
+	if cfg.Features.InteractiveBackend != sessionhost.BackendNative {
+		t.Fatalf("expected default interactive_backend=native, got %q", cfg.Features.InteractiveBackend)
 	}
 
-	// Persist "native" via SetGlobalFeature and reload
-	cfg, err = sessionhost.SetGlobalFeature(home, "interactive_backend", "native")
-	if err != nil || cfg.Features.InteractiveBackend != sessionhost.BackendNative {
-		t.Fatalf("SetGlobalFeature native: cfg=%+v err=%v", cfg, err)
+	// Persist "tmux" via SetGlobalFeature and reload
+	cfg, err = sessionhost.SetGlobalFeature(home, "interactive_backend", "tmux")
+	if err != nil || cfg.Features.InteractiveBackend != sessionhost.BackendTmux {
+		t.Fatalf("SetGlobalFeature tmux: cfg=%+v err=%v", cfg, err)
 	}
 	reloaded, err := sessionhost.LoadGlobalConfig(home)
-	if err != nil || reloaded.Features.InteractiveBackend != sessionhost.BackendNative {
+	if err != nil || reloaded.Features.InteractiveBackend != sessionhost.BackendTmux {
 		t.Fatalf("reloaded interactive_backend=%q err=%v", reloaded.Features.InteractiveBackend, err)
 	}
 	val, err := sessionhost.GetGlobalFeature(reloaded, "interactive_backend")
-	if err != nil || val != sessionhost.BackendNative {
+	if err != nil || val != sessionhost.BackendTmux {
 		t.Fatalf("GetGlobalFeature = %v, %v", val, err)
 	}
 
@@ -72,14 +72,14 @@ func TestSpec006_V1_FeatureTogglePersistenceAndPrecedence(t *testing.T) {
 		t.Fatalf("expected unsupported_feature_key, got %v", err)
 	}
 
-	// Precedence: CLI override > persisted session state > global config > default "tmux"
+	// Precedence: CLI override > persisted session state > global config > default "native"
 	cases := []struct {
 		override, state, global, want string
 	}{
 		{"tmux", "native", "native", "tmux"},
-		{"", "native", "tmux", "native"},
-		{"", "", "native", "native"},
-		{"", "", "", "tmux"},
+		{"", "tmux", "native", "tmux"},
+		{"", "", "tmux", "tmux"},
+		{"", "", "", "native"},
 	}
 	for _, tc := range cases {
 		got, err := sessionhost.ResolveInteractiveBackend(tc.override, tc.state, tc.global)

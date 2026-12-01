@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-sanctuary/internal/goal"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -179,5 +180,159 @@ func TestInputReadyRejectsMidTurnSpinnersAndProseFalsePositives(t *testing.T) {
 	claudeWin := sessionhost.ExtractActiveStatusWindow(claudePane)
 	if !strings.Contains(claudeWin, "I cannot assist with exploiting vulnerabilities") {
 		t.Fatalf("expected Claude refusal response extracted despite right sidebar backticks, got %q", claudeWin)
+	}
+}
+
+func TestReminderCoalescingLatestWinsInteractiveAndHeadless(t *testing.T) {
+	// (a) Interactive mode (busy/typing pane): repeated firings of same reminder ID
+	// coalesce to the SINGLE LATEST copy in PendingInteractive (latest wins).
+	mockTmux := &stubInteractiveTmux{
+		pane: "────────────────────\n> typing draft\n────────────────────\n",
+	}
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.Mode = sessionhost.ModeInteractive
+	cfg.TmuxSession = "coalesce-interactive"
+	cfg.Tmux = mockTmux
+	h := openHost(t, cfg)
+
+	ctx := context.Background()
+	_, _ = h.EnqueueInteractive(ctx, "reminder:watch-48h", "check v1")
+	_, _ = h.EnqueueInteractive(ctx, "wakehook:other", "unrelated wake")
+	_, _ = h.EnqueueInteractive(ctx, "reminder:watch-48h", "check v2 (latest)")
+
+	pending := h.Snapshot().PendingInteractive
+	if len(pending) != 2 {
+		t.Fatalf("expected 2 pending interactive items (1 coalesced reminder + 1 wake), got %d: %+v", len(pending), pending)
+	}
+	foundLatest := false
+	for _, it := range pending {
+		if it.Source == "reminder:watch-48h" {
+			if it.Prompt != "check v2 (latest)" {
+				t.Fatalf("expected latest prompt 'check v2 (latest)', got %q", it.Prompt)
+			}
+			foundLatest = true
+		}
+	}
+	if !foundLatest {
+		t.Fatalf("missing coalesced reminder:watch-48h in %+v", pending)
+	}
+
+	// (b) Headless mode (fenced/busy): repeated firings of same reminder ID
+	// coalesce to the SINGLE LATEST queued record in state.Records.
+	busy1 := &observedFixture{}
+	busy1.input.Store(sessionhost.InputBusy)
+	hcfg, _ := setup(t, busy1, false)
+	hcfg.Mode = sessionhost.ModeHeadless
+	hh := openHost(t, hcfg)
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	_, err := hh.AddReminder(sessionhost.Reminder{
+		ID:           "headless-rsi",
+		Prompt:       "audit run v1",
+		EverySeconds: 60,
+	}, t0)
+	if err != nil {
+		t.Fatalf("AddReminder: %v", err)
+	}
+	if fired := hh.StepReminders(ctx, t0.Add(60*time.Second), ""); fired != 1 {
+		t.Fatalf("expected 1 fired at +60s, got %d", fired)
+	}
+	// Update prompt for the same reminder ID and fire two more intervals while blocked.
+	_, err = hh.AddReminder(sessionhost.Reminder{
+		ID:           "headless-rsi",
+		Prompt:       "audit run v2 (latest)",
+		EverySeconds: 60,
+	}, t0.Add(60*time.Second))
+	if err != nil {
+		t.Fatalf("AddReminder update: %v", err)
+	}
+	if fired := hh.StepReminders(ctx, t0.Add(120*time.Second), ""); fired != 1 {
+		t.Fatalf("expected 1 fired at +120s, got %d", fired)
+	}
+	if fired := hh.StepReminders(ctx, t0.Add(180*time.Second), ""); fired != 1 {
+		t.Fatalf("expected 1 fired at +180s, got %d", fired)
+	}
+
+	queuedRem := 0
+	lastPrompt := ""
+	for _, rec := range hh.Snapshot().Records {
+		if rec.State == "queued" && strings.HasPrefix(rec.Notice.ID, "rem-headless-rsi-") {
+			queuedRem++
+			lastPrompt = rec.Notice.Prompt
+		}
+	}
+	if queuedRem != 1 || lastPrompt != "audit run v2 (latest)" {
+		t.Fatalf("headless coalescing failed: queuedRem=%d lastPrompt=%q records=%+v", queuedRem, lastPrompt, hh.Snapshot().Records)
+	}
+}
+
+func TestCrashRevivePreservesGoalRemindersWakeHooksAndFiresMissedOnce(t *testing.T) {
+	busy := &observedFixture{}
+	busy.input.Store(sessionhost.InputBusy)
+	cfg, _ := setup(t, busy, false)
+	cfg.Mode = sessionhost.ModeHeadless
+	h1 := openHost(t, cfg)
+
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := h1.SetGoal(goal.Spec{
+		ID: "goal-crash-test",
+		Steps: []goal.GoalStep{
+			{ID: "s1", Objective: "step one"},
+			{ID: "s2", Objective: "step two"},
+		},
+	}); err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if _, err := h1.AdvanceGoal(context.Background()); err != nil {
+		t.Fatalf("AdvanceGoal: %v", err)
+	}
+	if _, err := h1.AddReminder(sessionhost.Reminder{
+		ID:           "missed-periodic",
+		Prompt:       "periodic check",
+		EverySeconds: 3600,
+	}, t0); err != nil {
+		t.Fatalf("AddReminder: %v", err)
+	}
+	if _, err := h1.AddWakeHook(sessionhost.WakeHook{
+		ID:              "sup-keep",
+		Events:          []string{sessionhost.WakeEventQuiescent},
+		TargetExecution: "cto",
+	}); err != nil {
+		t.Fatalf("AddWakeHook: %v", err)
+	}
+
+	// Simulate hard stop / reboot by closing host and re-opening from persisted state.json.
+	if err := h1.Close(); err != nil {
+		t.Fatalf("h1.Close: %v", err)
+	}
+
+	h2 := openHost(t, cfg)
+	st := h2.Snapshot()
+	if st.Goal == nil || st.Goal.Spec.ID != "goal-crash-test" || st.Goal.CurrentIndex != 1 || len(st.Goal.Steps) != 2 {
+		t.Fatalf("GoalChain lost or corrupted across revive: %+v", st.Goal)
+	}
+	if len(st.WakeHooks) != 1 || st.WakeHooks[0].ID != "sup-keep" {
+		t.Fatalf("WakeHooks lost across revive: %+v", st.WakeHooks)
+	}
+	if len(st.Reminders) != 1 || st.Reminders[0].ID != "missed-periodic" {
+		t.Fatalf("Reminders lost across revive: %+v", st.Reminders)
+	}
+
+	// Revived 5 intervals (+5h) later: fires ONCE and reschedules NextFireAt to +6h.
+	reviveAt := t0.Add(5 * time.Hour)
+	if fired := h2.StepReminders(context.Background(), reviveAt, ""); fired != 1 {
+		t.Fatalf("expected missed reminder to fire once on revive, got %d", fired)
+	}
+	// Immediate second tick after revive MUST NOT fire again.
+	if fired := h2.StepReminders(context.Background(), reviveAt.Add(10*time.Second), ""); fired != 0 {
+		t.Fatalf("expected 0 fired on immediate follow-up tick, got %d", fired)
+	}
+	queued := 0
+	for _, rec := range h2.Snapshot().Records {
+		if rec.State == "queued" && strings.HasPrefix(rec.Notice.ID, "rem-missed-periodic-") {
+			queued++
+		}
+	}
+	if queued != 1 {
+		t.Fatalf("expected exactly 1 queued reminder after 5 missed intervals, got %d", queued)
 	}
 }

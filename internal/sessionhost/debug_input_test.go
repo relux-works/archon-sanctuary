@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 )
 
 // inertEffector is the B fixture implementation of the private effect seam. It

@@ -1,2 +1,8 @@
-github.com/relux-works/archon-pantheon v0.7.1-0.20261127000434-422c6aa1dd27 h1:DScKR7dKxXM7pN2lNPd1NMOByCQObc8w9DYdSbAGbzY=
-github.com/relux-works/archon-pantheon v0.7.1-0.20261127000434-422c6aa1dd27/go.mod h1:qQl7VjI2WmCy/4Zl03ighi10aHdOBgX49+0ZJGs10a4=
+github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
+github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
+github.com/relux-works/curator-network-profiles v0.2.0 h1:Y9A1rn7TGClTAvdi49SrIxfqzO0p+PzUAW6UErivLcs=
+github.com/relux-works/curator-network-profiles v0.2.0/go.mod h1:KlPpVwgH45EtLFWodP1ofqWc+amLHGuftUVoZ1rsWhg=
+github.com/relux-works/haligward-pantheon v0.8.1-0.20261201134913-c2d5471b5f02 h1:2js8zB9QA0RtfVTHZDxZm3GyIf8FVE4y7owcM5x2O7E=
+github.com/relux-works/haligward-pantheon v0.8.1-0.20261201134913-c2d5471b5f02/go.mod h1:87SxVDUI5lc5OBzubcPqgSbs89miNXRNo4CmvyehCC4=
+golang.org/x/sys v0.43.0 h1:Rlag2XtaFTxp19wS8MXlJwTvoh8ArU6ezoyFsMyCTNI=
+golang.org/x/sys v0.43.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

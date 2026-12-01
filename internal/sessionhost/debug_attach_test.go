@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 )
 
 func debugFixture(t *testing.T) *Host {

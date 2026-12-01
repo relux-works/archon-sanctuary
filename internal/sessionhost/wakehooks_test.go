@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"

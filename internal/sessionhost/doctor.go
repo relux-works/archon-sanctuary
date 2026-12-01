@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/relux-works/haligward-pantheon/pkg/capabilitydrift"
 )
 
 // DoctorSeverity classifies diagnostic findings produced by RunDoctor.
@@ -21,11 +23,14 @@ const (
 	DoctorSeverityWarn  DoctorSeverity = "warn"
 )
 
-// DoctorOptions configures a Sanctuary health audit across session directories.
+// DoctorOptions configures a Sanctuary health audit across session directories
+// and (when CheckCLIs is enabled) installed agent CLIs via Pantheon.
 type DoctorOptions struct {
 	HomeDir         string
 	Execution       string
 	ActiveOnly      bool
+	CheckCLIs       bool
+	CLIEnv          []string
 	ProbeTimeout    time.Duration
 	MaxSymlinkDepth int
 }
@@ -54,15 +59,16 @@ type DoctorSessionStatus struct {
 
 // DoctorReport is the deterministic structured output of RunDoctor.
 type DoctorReport struct {
-	HomeDir        string                `json:"home_dir"`
-	CheckedAt      string                `json:"checked_at"`
-	SessionsTotal  int                   `json:"sessions_total"`
-	ActiveSessions int                   `json:"active_sessions"`
-	Healthy        bool                  `json:"healthy"`
-	ErrorCount     int                   `json:"error_count"`
-	WarnCount      int                   `json:"warn_count"`
-	Findings       []DoctorFinding       `json:"findings"`
-	Sessions       []DoctorSessionStatus `json:"sessions"`
+	HomeDir        string                  `json:"home_dir"`
+	CheckedAt      string                  `json:"checked_at"`
+	SessionsTotal  int                     `json:"sessions_total"`
+	ActiveSessions int                     `json:"active_sessions"`
+	Healthy        bool                    `json:"healthy"`
+	ErrorCount     int                     `json:"error_count"`
+	WarnCount      int                     `json:"warn_count"`
+	Findings       []DoctorFinding         `json:"findings"`
+	Sessions       []DoctorSessionStatus   `json:"sessions"`
+	CLIs           *capabilitydrift.Report `json:"clis,omitempty"`
 }
 
 // RunDoctor audits Sanctuary session directories for active host.sock liveness,
@@ -104,17 +110,17 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 	} else {
 		entries, err := os.ReadDir(sessionsRoot)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return report, nil
+			if !os.IsNotExist(err) {
+				return report, err
 			}
-			return report, err
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				execIDs = append(execIDs, entry.Name())
+		} else {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					execIDs = append(execIDs, entry.Name())
+				}
 			}
+			sort.Strings(execIDs)
 		}
-		sort.Strings(execIDs)
 	}
 
 	targetLiveness := map[string]bool{}
@@ -325,6 +331,34 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		})
 	}
 
+	if opts.CheckCLIs {
+		cliEnv := opts.CLIEnv
+		if cliEnv == nil {
+			cliEnv = os.Environ()
+		}
+		cliRep := capabilitydrift.ProbeAll(ctx, cliEnv)
+		report.CLIs = &cliRep
+		for _, hr := range cliRep.Harnesses {
+			for _, f := range hr.Findings {
+				sev := DoctorSeverityWarn
+				if f.Severity == capabilitydrift.SeverityError {
+					sev = DoctorSeverityError
+					report.ErrorCount++
+				} else {
+					report.WarnCount++
+				}
+				report.Findings = append(report.Findings, DoctorFinding{
+					Code:      "cli_" + f.Code,
+					Severity:  sev,
+					Execution: "cli",
+					Subject:   string(hr.System),
+					Detail:    f.Detail,
+					Hint:      f.Hint,
+				})
+			}
+		}
+	}
+
 	report.Healthy = report.ErrorCount == 0
 	return report, nil
 }
@@ -388,18 +422,22 @@ func RenderDoctorReport(report DoctorReport) string {
 		status, report.HomeDir, report.SessionsTotal, report.ActiveSessions, report.ErrorCount, report.WarnCount)
 	if len(report.Findings) == 0 {
 		b.WriteString("No issues found.\n")
-		return b.String()
+	} else {
+		for _, f := range report.Findings {
+			sev := strings.ToUpper(string(f.Severity))
+			if f.Subject != "" {
+				fmt.Fprintf(&b, "  [%s] %s (%s) %s: %s\n", sev, f.Execution, f.Code, f.Subject, f.Detail)
+			} else {
+				fmt.Fprintf(&b, "  [%s] %s (%s): %s\n", sev, f.Execution, f.Code, f.Detail)
+			}
+			if f.Hint != "" {
+				fmt.Fprintf(&b, "         hint: %s\n", f.Hint)
+			}
+		}
 	}
-	for _, f := range report.Findings {
-		sev := strings.ToUpper(string(f.Severity))
-		if f.Subject != "" {
-			fmt.Fprintf(&b, "  [%s] %s (%s) %s: %s\n", sev, f.Execution, f.Code, f.Subject, f.Detail)
-		} else {
-			fmt.Fprintf(&b, "  [%s] %s (%s): %s\n", sev, f.Execution, f.Code, f.Detail)
-		}
-		if f.Hint != "" {
-			fmt.Fprintf(&b, "         hint: %s\n", f.Hint)
-		}
+	if report.CLIs != nil {
+		b.WriteByte('\n')
+		b.WriteString(capabilitydrift.RenderReport(*report.CLIs))
 	}
 	return b.String()
 }

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )
 

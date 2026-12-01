@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/admission"
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"

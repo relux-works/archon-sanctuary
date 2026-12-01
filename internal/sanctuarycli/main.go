@@ -21,10 +21,10 @@ import (
 	"syscall"
 	"time"
 
-	claudedriver "github.com/relux-works/archon-pantheon/pkg/agentic/systems/claude/sessiondriver"
-	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	claudedriver "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/claude/sessiondriver"
+	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
@@ -165,6 +165,8 @@ func Main() {
 		os.Exit(serve(os.Args[2:], true))
 	case "serve":
 		os.Exit(serve(os.Args[2:], false))
+	case "up":
+		upCmd(os.Args[2:])
 	case "list":
 		listCmd(os.Args[2:])
 	case "doctor":
@@ -267,6 +269,9 @@ func serve(args []string, withRunner bool) int {
 	globalCfg, gerr := sessionhost.LoadGlobalConfig(homeDir)
 	if gerr != nil {
 		fail(gerr.Error(), 2)
+	}
+	if interactiveBackend == "" && strings.TrimSpace(cfg.TmuxSession) != "" {
+		interactiveBackend = sessionhost.BackendTmux
 	}
 	resolvedBackend, berr := sessionhost.ResolveInteractiveBackend(interactiveBackend, "", globalCfg.Features.InteractiveBackend)
 	if berr != nil {

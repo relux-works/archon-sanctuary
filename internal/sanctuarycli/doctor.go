@@ -14,12 +14,13 @@ import (
 func doctorCmd(args []string) {
 	flags := flag.NewFlagSet("doctor", flag.ExitOnError)
 	var homeDir, execution string
-	var activeOnly, jsonOut, strict bool
+	var activeOnly, checkCLIs, jsonOut, strict bool
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory")
 	flags.StringVar(&execution, "execution", "", "audit a single execution ID")
 	flags.StringVar(&execution, "session", "", "alias for --execution")
 	flags.BoolVar(&activeOnly, "active-only", false, "audit only active sessions with live host or runner")
+	flags.BoolVar(&checkCLIs, "check-clis", true, "audit installed agent CLIs for version-window and flag/schema drift")
 	flags.BoolVar(&jsonOut, "json", false, "emit structured JSON report")
 	flags.BoolVar(&strict, "strict", false, "exit non-zero on warnings as well as errors")
 	flags.DurationVar(&timeout, "timeout", 500*time.Millisecond, "per-socket status probe timeout")
@@ -32,6 +33,7 @@ func doctorCmd(args []string) {
 		HomeDir:      homeDir,
 		Execution:    execution,
 		ActiveOnly:   activeOnly,
+		CheckCLIs:    checkCLIs,
 		ProbeTimeout: timeout,
 	})
 	if err != nil {

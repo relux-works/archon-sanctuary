@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
@@ -272,5 +272,72 @@ func TestWakeHookRetryAbortsOnHostClose(t *testing.T) {
 	h.FireWakeHooks(context.Background(), sessionhost.WakeEventQuiescent, "close-1", "closing host")
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("FireWakeHooks did not abort on h.Close(): took %v", elapsed)
+	}
+}
+
+func TestRunDoctorCheckCLIsDetectsHealthyAndDrifted(t *testing.T) {
+	homeDir, err := os.MkdirTemp("/tmp", "doc-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(homeDir) })
+	_ = os.Chmod(homeDir, 0700)
+
+	// 1. Healthy fake agy binary in an isolated PATH.
+	healthyBin := filepath.Join(homeDir, "bin-ok")
+	if err := os.MkdirAll(healthyBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	okScript := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '1.5.21'; exit 0; fi\n" +
+		"echo 'Usage: agy --gemini-dir <dir> --model <m> --effort <e> --dangerously-skip-permissions --continue --resume <id>'\n"
+	if err := os.WriteFile(filepath.Join(healthyBin, "agy"), []byte(okScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := sessionhost.RunDoctor(context.Background(), sessionhost.DoctorOptions{
+		HomeDir:   homeDir,
+		CheckCLIs: true,
+		CLIEnv:    []string{"PATH=" + healthyBin + ":/bin:/usr/bin"},
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor healthy CLI err = %v", err)
+	}
+	if rep.CLIs == nil || !rep.Healthy || rep.ErrorCount != 0 {
+		t.Fatalf("expected healthy doctor report with CLIs, got %+v", rep)
+	}
+	if rendered := sessionhost.RenderDoctorReport(rep); !strings.Contains(rendered, "Pantheon CLI Capability Doctor:") {
+		t.Fatalf("expected rendered report to contain Pantheon CLI Capability Doctor section, got:\n%s", rendered)
+	}
+
+	// 2. Drifted fake agy binary (major bump 2.0.0 + missing --resume).
+	badBin := filepath.Join(homeDir, "bin-bad")
+	if err := os.MkdirAll(badBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	badScript := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.0.0'; exit 0; fi\n" +
+		"echo 'Usage: agy --model <m>'\n"
+	if err := os.WriteFile(filepath.Join(badBin, "agy"), []byte(badScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	badRep, err := sessionhost.RunDoctor(context.Background(), sessionhost.DoctorOptions{
+		HomeDir:   homeDir,
+		CheckCLIs: true,
+		CLIEnv:    []string{"PATH=" + badBin + ":/bin:/usr/bin"},
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor drifted CLI err = %v", err)
+	}
+	if badRep.Healthy || badRep.ErrorCount == 0 {
+		t.Fatalf("expected drifted CLI report to be unhealthy, got %+v", badRep)
+	}
+	hasMajor := false
+	for _, f := range badRep.Findings {
+		if f.Code == "cli_major_version_cutover" && f.Subject == "antigravity" {
+			hasMajor = true
+		}
+	}
+	if !hasMajor {
+		t.Fatalf("expected cli_major_version_cutover finding for antigravity, got %+v", badRep.Findings)
 	}
 }

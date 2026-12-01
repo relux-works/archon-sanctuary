@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureadapters"
-	"github.com/relux-works/archon-pantheon/pkg/sessiondriver/fixtureengine"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureengine"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )

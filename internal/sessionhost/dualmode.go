@@ -503,13 +503,18 @@ func (h *Host) tmuxDriver() TmuxDriver {
 }
 
 func (h *Host) effectiveInteractiveBackendLocked() string {
+	// Preserve legacy tmux callers that explicitly supply a TmuxSession or
+	// TmuxDriver without specifying InteractiveBackend.
+	if strings.TrimSpace(h.state.InteractiveBackend) == "" && strings.TrimSpace(h.cfg.InteractiveBackend) == "" && (h.cfg.Tmux != nil || strings.TrimSpace(h.cfg.TmuxSession) != "") {
+		return BackendTmux
+	}
 	featBackend := ""
 	if h.state.Features != nil {
 		featBackend = h.state.Features.InteractiveBackend
 	}
 	name, err := ResolveInteractiveBackend(h.state.InteractiveBackend, h.cfg.InteractiveBackend, featBackend)
 	if err != nil {
-		return BackendTmux
+		return BackendNative
 	}
 	return name
 }

@@ -27,27 +27,27 @@ const (
 )
 
 // ValidInteractiveBackend validates and normalizes an interactive backend name.
-// Empty defaults to "tmux"; any unrecognized value fails closed.
+// Empty defaults to "native"; any unrecognized value fails closed.
 func ValidInteractiveBackend(v string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", BackendTmux:
-		return BackendTmux, nil
-	case BackendNative:
+	case "", BackendNative:
 		return BackendNative, nil
+	case BackendTmux:
+		return BackendTmux, nil
 	default:
 		return "", errors.New("unsupported_interactive_backend")
 	}
 }
 
 // ResolveInteractiveBackend resolves the effective interactive backend using
-// strict precedence: explicit override > persisted session state > global config > "tmux".
+// strict precedence: explicit override > persisted session state > global config > "native".
 func ResolveInteractiveBackend(override, sessionState, globalFeature string) (string, error) {
 	for _, candidate := range []string{override, sessionState, globalFeature} {
 		if strings.TrimSpace(candidate) != "" {
 			return ValidInteractiveBackend(candidate)
 		}
 	}
-	return BackendTmux, nil
+	return BackendNative, nil
 }
 
 // ValidInteractiveScrollbackLines validates a scrollback line limit.

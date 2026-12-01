@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 )

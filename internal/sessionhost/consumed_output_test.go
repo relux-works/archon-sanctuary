@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )

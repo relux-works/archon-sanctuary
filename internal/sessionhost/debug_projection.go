@@ -3,7 +3,7 @@ package sessionhost
 import (
 	"encoding/json"
 
-	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 )
 
 // These are presentation-only, fixture-qualified families. No field acquires

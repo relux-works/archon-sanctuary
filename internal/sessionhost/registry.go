@@ -196,7 +196,11 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 			iback = st.Features.InteractiveBackend
 		}
 		if iback == "" {
-			iback = BackendTmux
+			if st.TmuxSession != "" {
+				iback = BackendTmux
+			} else {
+				iback = BackendNative
+			}
 		}
 		out = append(out, SessionSummary{
 			Execution:          st.Execution,

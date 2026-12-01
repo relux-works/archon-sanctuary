@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/archon-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/archon-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
+	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 )
 
 // Own transport cleanup is independent of ordinary input admission. There is
