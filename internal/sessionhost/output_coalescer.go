@@ -11,11 +11,17 @@ import (
 )
 
 const (
-	defaultCoalesceFrameWindow   = 12 * time.Millisecond
+	defaultCoalesceFrameWindow   = 16 * time.Millisecond // 60Hz HiDPI frame cadence during bursts
 	defaultCoalesceIdleThreshold = 16 * time.Millisecond
 	defaultCoalesceSyncHoldMax   = 48 * time.Millisecond
 	defaultCoalesceMaxBatchBytes = 64 << 10
 	defaultCoalesceMaxSyncBytes  = 256 << 10
+	minSyncBurstWrapBytes        = 64
+)
+
+var (
+	dec2026Begin = []byte("\x1b[?2026h")
+	dec2026End   = []byte("\x1b[?2026l")
 )
 
 // OutputCoalescerConfig tunes client-side PTY output coalescing to prevent
@@ -28,6 +34,11 @@ type OutputCoalescerConfig struct {
 	SyncHoldMax   time.Duration
 	MaxBatchBytes int
 	MaxSyncBytes  int
+	// WrapSyncBurst wraps multi-chunk unframed burst flushes (>= 64 bytes,
+	// not already carrying DEC 2026) in CSI ? 2026 h ... CSI ? 2026 l so
+	// DEC-2026-capable terminals commit the whole coalesced batch atomically.
+	// Enable only for TTY writers so non-TTY/pipe output stays byte-exact.
+	WrapSyncBurst bool
 }
 
 func (c OutputCoalescerConfig) normalized() OutputCoalescerConfig {
@@ -125,6 +136,8 @@ type OutputCoalescer struct {
 
 	mu            sync.Mutex
 	buf           []byte
+	batchChunks   int
+	batchSawSync  bool
 	scanner       dec2026Scanner
 	lastFlush     time.Time
 	syncSince     time.Time
@@ -164,7 +177,11 @@ func (c *OutputCoalescer) Write(p []byte) error {
 
 	wasInSync := c.scanner.inSync
 	c.buf = append(c.buf, p...)
+	c.batchChunks++
 	c.scanner.Feed(p)
+	if wasInSync || c.scanner.inSync || c.scanner.syncClosed {
+		c.batchSawSync = true
+	}
 	if !wasInSync && c.scanner.inSync {
 		c.syncSince = now
 	} else if !c.scanner.inSync {
@@ -274,6 +291,28 @@ func (c *OutputCoalescer) armTimerLocked(now time.Time, d time.Duration) {
 	})
 }
 
+func (c *OutputCoalescer) takeBatchLocked() []byte {
+	data := c.buf
+	wrap := c.cfg.WrapSyncBurst &&
+		c.batchChunks > 1 &&
+		!c.batchSawSync &&
+		!c.scanner.inSync &&
+		c.scanner.state == escGround &&
+		len(data) >= minSyncBurstWrapBytes
+	c.buf = nil
+	c.batchChunks = 0
+	c.batchSawSync = false
+	c.lastFlush = time.Now()
+	if !wrap {
+		return data
+	}
+	framed := make([]byte, 0, len(dec2026Begin)+len(data)+len(dec2026End))
+	framed = append(framed, dec2026Begin...)
+	framed = append(framed, data...)
+	framed = append(framed, dec2026End...)
+	return framed
+}
+
 func (c *OutputCoalescer) flushFromTimer(gen uint64) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -283,9 +322,7 @@ func (c *OutputCoalescer) flushFromTimer(gen uint64) {
 		c.mu.Unlock()
 		return
 	}
-	data := c.buf
-	c.buf = nil
-	c.lastFlush = time.Now()
+	data := c.takeBatchLocked()
 	c.timer = nil
 	c.timerDeadline = time.Time{}
 	if c.scanner.inSync {
@@ -311,6 +348,8 @@ func (c *OutputCoalescer) flush() error {
 	if c.writeErr != nil {
 		err := c.writeErr
 		c.buf = nil
+		c.batchChunks = 0
+		c.batchSawSync = false
 		c.mu.Unlock()
 		return err
 	}
@@ -318,9 +357,7 @@ func (c *OutputCoalescer) flush() error {
 		c.mu.Unlock()
 		return nil
 	}
-	data := c.buf
-	c.buf = nil
-	c.lastFlush = time.Now()
+	data := c.takeBatchLocked()
 	c.stopTimerLocked()
 	c.mu.Unlock()
 

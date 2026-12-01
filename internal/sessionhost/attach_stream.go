@@ -265,7 +265,13 @@ func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution
 	go func() {
 		var coalescer *OutputCoalescer
 		if stdout != nil {
-			coalescer = NewOutputCoalescer(stdout, OutputCoalescerConfig{})
+			wrapSync := false
+			if f, ok := stdout.(*os.File); ok && IsTerminal(f.Fd()) {
+				wrapSync = true
+			}
+			coalescer = NewOutputCoalescer(stdout, OutputCoalescerConfig{
+				WrapSyncBurst: wrapSync,
+			})
 		}
 		flushOut := func() {
 			if rem := outFilter.Flush(); len(rem) > 0 && coalescer != nil {

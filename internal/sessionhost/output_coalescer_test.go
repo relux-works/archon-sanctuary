@@ -165,3 +165,66 @@ func TestOutputCoalescerUnclosedDEC2026HitsSafetyCeilingAndPropagatesErrors(t *t
 		t.Fatalf("expected Close to return sticky error %v, got %v", boom, err)
 	}
 }
+
+func TestOutputCoalescerWrapSyncBurstAndBoundedCadence(t *testing.T) {
+	dst := &recordingWriter{}
+	c := sessionhost.NewOutputCoalescer(dst, sessionhost.OutputCoalescerConfig{
+		FrameWindow:   20 * time.Millisecond,
+		IdleThreshold: 20 * time.Millisecond,
+		SyncHoldMax:   60 * time.Millisecond,
+		WrapSyncBurst: true,
+	})
+
+	// 1. Single idle keystroke echo: immediate 0ms flush and NOT wrapped in DEC 2026.
+	if err := c.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if writes := dst.Snapshot(); len(writes) != 1 || string(writes[0]) != "x" {
+		t.Fatalf("expected unwrapped immediate keystroke echo 'x', got %q", writes)
+	}
+
+	// 2. Multi-chunk unframed burst (~100 writes over 50ms) stays bounded to <= 4 flushes
+	// and wraps coalesced multi-chunk redraws in CSI ? 2026 h ... CSI ? 2026 l.
+	for i := 0; i < 60; i++ {
+		if err := c.Write([]byte("\r[spinner-frame-redraw-line-0123456789]")); err != nil {
+			t.Fatal(err)
+		}
+		if i == 29 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	time.Sleep(35 * time.Millisecond)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	writes := dst.Snapshot()
+	if len(writes) < 2 || len(writes) > 5 {
+		t.Fatalf("expected bounded burst cadence (2..5 writes for 60 chunks), got %d writes", len(writes))
+	}
+	wrappedCount := 0
+	for _, w := range writes[1:] {
+		s := string(w)
+		if strings.HasPrefix(s, "\x1b[?2026h") && strings.HasSuffix(s, "\x1b[?2026l") {
+			wrappedCount++
+		}
+	}
+	if wrappedCount == 0 {
+		t.Fatalf("expected multi-chunk unframed bursts to be wrapped in DEC 2026, got %q", writes[1:])
+	}
+
+	// 3. App-emitted DEC 2026 must NOT be double-wrapped even with WrapSyncBurst=true.
+	dst2 := &recordingWriter{}
+	c2 := sessionhost.NewOutputCoalescer(dst2, sessionhost.OutputCoalescerConfig{
+		FrameWindow:   15 * time.Millisecond,
+		IdleThreshold: 15 * time.Millisecond,
+		WrapSyncBurst: true,
+	})
+	_ = c2.Write([]byte("\x1b[?2026h" + strings.Repeat("A", 80)))
+	_ = c2.Write([]byte(strings.Repeat("B", 80) + "\x1b[?2026l"))
+	_ = c2.Close()
+	w2 := dst2.Snapshot()
+	if len(w2) != 1 || strings.Count(string(w2[0]), "\x1b[?2026h") != 1 || strings.Count(string(w2[0]), "\x1b[?2026l") != 1 {
+		t.Fatalf("expected single DEC 2026 pair without double-wrapping, got %q", w2)
+	}
+}
