@@ -142,7 +142,7 @@ func (s *nativePTYSession) closeMaster() {
 }
 
 func (s *nativePTYSession) readLoop() {
-	buf := make([]byte, 4096)
+	buf := make([]byte, 32<<10)
 	for {
 		n, err := s.master.Read(buf)
 		if n > 0 {
@@ -471,7 +471,7 @@ func (b *NativeBackend) AttachStream(sessionID string, rows, cols uint16) (Inter
 		id:     id,
 		sess:   sess,
 		replay: replay,
-		out:    make(chan []byte, 64),
+		out:    make(chan []byte, 256),
 	}
 	sess.clients[id] = cl
 	sess.mu.Unlock()

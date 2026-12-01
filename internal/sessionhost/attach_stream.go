@@ -17,7 +17,7 @@ import (
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 )
 
-const maxAttachChunk = 16 << 10
+const maxAttachChunk = 32 << 10
 
 // ErrAttachDetached signals a clean user-initiated detach (session keeps running).
 var ErrAttachDetached = errors.New("attach_detached")
@@ -127,6 +127,35 @@ func serveAttachConn(ctx context.Context, conn net.Conn, reader *bufio.Reader, i
 				_ = writeAttachFrame(conn, &writeMu, ioTimeout, AttachFrame{Kind: "exit"})
 				return
 			}
+			// Drain any immediately queued micro-chunks up to maxAttachChunk
+			// so bursty spinner writes coalesce into fewer IPC frames.
+			if len(chunk) < maxAttachChunk {
+				merged := make([]byte, 0, min(maxAttachChunk, len(chunk)*2))
+				merged = append(merged, chunk...)
+				drainDone := false
+				exited := false
+				for !drainDone && len(merged) < maxAttachChunk {
+					select {
+					case next, more := <-handle.Output():
+						if !more {
+							exited = true
+							drainDone = true
+						} else {
+							merged = append(merged, next...)
+						}
+					default:
+						drainDone = true
+					}
+				}
+				if err := writeAttachDataChunks(conn, &writeMu, ioTimeout, "output", merged); err != nil {
+					return
+				}
+				if exited {
+					_ = writeAttachFrame(conn, &writeMu, ioTimeout, AttachFrame{Kind: "exit"})
+					return
+				}
+				continue
+			}
 			if err := writeAttachDataChunks(conn, &writeMu, ioTimeout, "output", chunk); err != nil {
 				return
 			}
@@ -232,11 +261,18 @@ func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution
 
 	errCh := make(chan error, 2)
 
-	// Pump remote PTY output -> ScrollModeFilter -> local stdout cleanly.
+	// Pump remote PTY output -> ScrollModeFilter -> DEC-2026-aware OutputCoalescer -> local stdout.
 	go func() {
+		var coalescer *OutputCoalescer
+		if stdout != nil {
+			coalescer = NewOutputCoalescer(stdout, OutputCoalescerConfig{})
+		}
 		flushOut := func() {
-			if rem := outFilter.Flush(); len(rem) > 0 && stdout != nil {
-				_, _ = stdout.Write(rem)
+			if rem := outFilter.Flush(); len(rem) > 0 && coalescer != nil {
+				_ = coalescer.Write(rem)
+			}
+			if coalescer != nil {
+				_ = coalescer.Close()
 			}
 		}
 		for {
@@ -256,10 +292,11 @@ func AttachNativeStreamWithOptions(ctx context.Context, conn net.Conn, execution
 			}
 			switch frame.Kind {
 			case "output":
-				if len(frame.Data) > 0 && stdout != nil {
+				if len(frame.Data) > 0 && coalescer != nil {
 					filtered := outFilter.Filter(frame.Data)
 					if len(filtered) > 0 {
-						if _, werr := stdout.Write(filtered); werr != nil {
+						if werr := coalescer.Write(filtered); werr != nil {
+							_ = coalescer.Close()
 							errCh <- werr
 							return
 						}
