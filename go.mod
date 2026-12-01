@@ -2,7 +2,7 @@ module github.com/relux-works/haligward-sanctuary
 
 go 1.25.5
 
-require github.com/relux-works/haligward-pantheon v0.8.1-0.20261201134913-c2d5471b5f02
+require github.com/relux-works/haligward-pantheon v0.8.1-0.20261201141703-38405c6b0b19
 
 require (
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
