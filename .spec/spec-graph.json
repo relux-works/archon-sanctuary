@@ -1,0 +1,309 @@
+{
+  "schema": "axiloom-spec-graph/v2",
+  "project_id": "proj_pg3qxlk52nvedglyx4mlqix3di",
+  "project_slug": "haligward-sanctuary",
+  "project_name": "Haligward Sanctuary",
+  "board_seq": 412,
+  "stats": {
+    "total_nodes": 15,
+    "by_type": {
+      "axiom": 1,
+      "conformance": 5,
+      "registry": 1,
+      "spec": 8
+    },
+    "by_state": {
+      "accepted": 15
+    },
+    "support_edges": 21
+  },
+  "nodes": [
+    {
+      "key": "AXIOM-001",
+      "entity_id": "ent_r4oise2etnzchb7rkhn7bu4aea",
+      "type": "axiom",
+      "title": "AXIOM-001: Independent Session Host and Runner Process Boundary",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 3,
+      "rev_id": "rev_vznovwnt3eaiqbqotbc7ymx7ei",
+      "depth": 0,
+      "file": "specs/AXIOM-001.md"
+    },
+    {
+      "key": "SPEC-001",
+      "entity_id": "ent_j3d6jedxub444mb7txa2skbk7e",
+      "type": "spec",
+      "title": "SPEC-001: Independent Host-Runner Core, Crash-Durable State Journal \u0026 Debug-Attach Contract",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 3,
+      "rev_id": "rev_5hkfbx2m3jwgrq7dfhwoivdzhy",
+      "depth": 1,
+      "file": "specs/SPEC-001.md"
+    },
+    {
+      "key": "SPEC-003",
+      "entity_id": "ent_rrhsnzi77y7hn6td4je6wwc57u",
+      "type": "spec",
+      "title": "SPEC-003: Quiescence-Aware GoalChains, Hot-Reloadable Auto-Unstuck, Reminders, Dual-Mode Switch, Freeze/Unfreeze \u0026 3-Mode Access Control",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 5,
+      "rev_id": "rev_hpdnxqh66najygrhgr7c7amty4",
+      "depth": 1,
+      "file": "specs/SPEC-003.md"
+    },
+    {
+      "key": "SPEC-004",
+      "entity_id": "ent_opjgfag75bkpvbwf6eyhit6pry",
+      "type": "spec",
+      "title": "SPEC-004: Supervisor Escalation Subscriptions (WakeHooks), Modal Dialog Scanning \u0026 Refusal Auto-Reframe",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 2,
+      "rev_id": "rev_64y2rk2ebg2wb7safinv66jbp4",
+      "depth": 1,
+      "file": "specs/SPEC-004.md"
+    },
+    {
+      "key": "SPEC-005",
+      "entity_id": "ent_zyk3sfnssjc3q3hqkxzszc2ipm",
+      "type": "spec",
+      "title": "SPEC-005: Two-Tier Interactive Notice Delivery (Out-of-Band Wait + Atomic Tmux Paste-Buffer), Urgent Preemption, and Large-Payload Framing",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 2,
+      "rev_id": "rev_wmy3ao2wbhi47gfpyjm6xo2t7e",
+      "depth": 1,
+      "file": "specs/SPEC-005.md"
+    },
+    {
+      "key": "SPEC-006",
+      "entity_id": "ent_mt2ybgrha67sbsqt3p2wypktfa",
+      "type": "spec",
+      "title": "SPEC-006: Interactive Terminal Backend Abstraction (Native PTY Multiplexer vs Tmux), Streaming Attach/Resize/Detach, and Feature Toggle",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 3,
+      "rev_id": "rev_bqolyaw3epjsrpubzyghsaqb5q",
+      "depth": 1,
+      "file": "specs/SPEC-006.md"
+    },
+    {
+      "key": "SPEC-007",
+      "entity_id": "ent_wtpqhw72mdozkj5w3ryek6gcxa",
+      "type": "spec",
+      "title": "SPEC-007: Post-Reboot WakeHook Resilience (Bounded Backoff Retry) and Sanctuary Doctor (HS-RES-001..005)",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 2,
+      "rev_id": "rev_4aqw3fdh4kuglpz4cwnwi2mgmm",
+      "depth": 1,
+      "file": "specs/SPEC-007.md"
+    },
+    {
+      "key": "SPEC-008",
+      "entity_id": "ent_dhqa5nydqqrhfyd2ht32ronk5q",
+      "type": "spec",
+      "title": "SPEC-008: Cross-UID 0660 Group Socket ACL, Kernel LOCAL_PEERCRED Verification \u0026 MaxRecords Applied-Record Compaction",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_re7dvnd7t7n2o3fqjt5cdlymcu",
+      "depth": 2,
+      "file": "specs/SPEC-008.md"
+    },
+    {
+      "key": "SPEC-009",
+      "entity_id": "ent_jiosg4upvyleb5wmsqb7tebcf4",
+      "type": "spec",
+      "title": "SPEC-009: SessionHost CLI \u0026 UDS Wire Contract and Abstract RuntimeProvider Consumer Boundary",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_4am4odoozwkr4wdtvrncxlvnze",
+      "depth": 2,
+      "file": "specs/SPEC-009.md"
+    },
+    {
+      "key": "REG-001",
+      "entity_id": "ent_z2hwknqsw2tns6fl53onzs5lii",
+      "type": "registry",
+      "title": "REG-001: Haligward Sanctuary Closed FSM, UDS Operation \u0026 Refusal Code Registry",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_pe3it4k5ptqvpge5w4era4r7cq",
+      "depth": 3,
+      "file": "specs/REG-001.md"
+    },
+    {
+      "key": "CONF-001",
+      "entity_id": "ent_rmwrtmnvgiijgwylaxj2oruuvm",
+      "type": "conformance",
+      "title": "CONF-001: SPEC-005 Two-Tier Delivery, Preemption, Large-Payload Framing \u0026 WakeHook Conformance Suite",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 3,
+      "rev_id": "rev_igayzdm2j25h6nzzfwxz5h5v7m",
+      "depth": 2,
+      "file": "specs/CONF-001.md"
+    },
+    {
+      "key": "CONF-002",
+      "entity_id": "ent_sixpfdivqszbewglkwdem6bsuq",
+      "type": "conformance",
+      "title": "CONF-002: SPEC-006 InteractiveBackend, Native PTY Multiplexer, Streaming Attach \u0026 Feature Toggle Conformance Suite",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 4,
+      "rev_id": "rev_57fjs4rxzum574kbjgteekj3sq",
+      "depth": 2,
+      "file": "specs/CONF-002.md"
+    },
+    {
+      "key": "CONF-003",
+      "entity_id": "ent_4m5dwwrnc7w2nxrrfeepitjsbi",
+      "type": "conformance",
+      "title": "CONF-003: Host-Runner Core, Debug-Attach, Supervision, Unstuck \u0026 WakeHook Conformance Suite (SPEC-001, SPEC-003, SPEC-004)",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 2,
+      "rev_id": "rev_hohosraeexjlmgzq4hk62flna4",
+      "depth": 2,
+      "file": "specs/CONF-003.md"
+    },
+    {
+      "key": "CONF-004",
+      "entity_id": "ent_oxlwfh35b3sxubh3ipjyv5knve",
+      "type": "conformance",
+      "title": "CONF-004: Cross-UID 0660 Socket ACL, LOCAL_PEERCRED \u0026 MaxRecords Compaction Conformance Suite (SPEC-008)",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 2,
+      "rev_id": "rev_umdhbqwjn6uwrbh65s2pugp3xa",
+      "depth": 3,
+      "file": "specs/CONF-004.md"
+    },
+    {
+      "key": "CONF-005",
+      "entity_id": "ent_e2b3up6bea33hdzajpessbegdm",
+      "type": "conformance",
+      "title": "CONF-005: SessionHost CLI/UDS Wire Contract \u0026 Abstract RuntimeProvider Replaceability Suite (SPEC-009)",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_coqj3f42gcema25zddnuuiijau",
+      "depth": 3,
+      "file": "specs/CONF-005.md"
+    }
+  ],
+  "edges": [
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-001",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-003",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-004",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-005",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-006",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-007",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-001",
+      "target": "CONF-003",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-001",
+      "target": "REG-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-001",
+      "target": "SPEC-008",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-001",
+      "target": "SPEC-009",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-003",
+      "target": "CONF-003",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-003",
+      "target": "REG-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-003",
+      "target": "SPEC-009",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-004",
+      "target": "CONF-003",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-004",
+      "target": "REG-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-005",
+      "target": "CONF-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-006",
+      "target": "CONF-002",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-008",
+      "target": "CONF-004",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-008",
+      "target": "REG-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-009",
+      "target": "CONF-005",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-009",
+      "target": "REG-001",
+      "kind": "supports"
+    }
+  ]
+}

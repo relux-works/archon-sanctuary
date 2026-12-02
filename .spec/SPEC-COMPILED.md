@@ -1,0 +1,573 @@
+# Haligward Sanctuary — Unified Compiled Specification
+
+- **Project ID:** `proj_pg3qxlk52nvedglyx4mlqix3di`
+- **Board Sequence (`board_seq`):** `412`
+- **Published Nodes:** `15` (`21` support edges)
+
+## Table of Contents
+
+- **1. Root Axioms (Foundational Invariants)**
+  - [`AXIOM-001` — AXIOM-001: Independent Session Host and Runner Process Boundary](./specs/AXIOM-001.md) (`accepted`)
+- **3. Normative Specifications (RFC 2119 / RFC 8174)**
+  - [`SPEC-001` — SPEC-001: Independent Host-Runner Core, Crash-Durable State Journal & Debug-Attach Contract](./specs/SPEC-001.md) (`accepted`)
+  - [`SPEC-003` — SPEC-003: Quiescence-Aware GoalChains, Hot-Reloadable Auto-Unstuck, Reminders, Dual-Mode Switch, Freeze/Unfreeze & 3-Mode Access Control](./specs/SPEC-003.md) (`accepted`)
+  - [`SPEC-004` — SPEC-004: Supervisor Escalation Subscriptions (WakeHooks), Modal Dialog Scanning & Refusal Auto-Reframe](./specs/SPEC-004.md) (`accepted`)
+  - [`SPEC-005` — SPEC-005: Two-Tier Interactive Notice Delivery (Out-of-Band Wait + Atomic Tmux Paste-Buffer), Urgent Preemption, and Large-Payload Framing](./specs/SPEC-005.md) (`accepted`)
+  - [`SPEC-006` — SPEC-006: Interactive Terminal Backend Abstraction (Native PTY Multiplexer vs Tmux), Streaming Attach/Resize/Detach, and Feature Toggle](./specs/SPEC-006.md) (`accepted`)
+  - [`SPEC-007` — SPEC-007: Post-Reboot WakeHook Resilience (Bounded Backoff Retry) and Sanctuary Doctor (HS-RES-001..005)](./specs/SPEC-007.md) (`accepted`)
+  - [`SPEC-008` — SPEC-008: Cross-UID 0660 Group Socket ACL, Kernel LOCAL_PEERCRED Verification & MaxRecords Applied-Record Compaction](./specs/SPEC-008.md) (`accepted`)
+  - [`SPEC-009` — SPEC-009: SessionHost CLI & UDS Wire Contract and Abstract RuntimeProvider Consumer Boundary](./specs/SPEC-009.md) (`accepted`)
+- **5. SSOT Registries & Schemas**
+  - [`REG-001` — REG-001: Haligward Sanctuary Closed FSM, UDS Operation & Refusal Code Registry](./specs/REG-001.md) (`accepted`)
+- **7. Executable Conformance Suites**
+  - [`CONF-001` — CONF-001: SPEC-005 Two-Tier Delivery, Preemption, Large-Payload Framing & WakeHook Conformance Suite](./specs/CONF-001.md) (`accepted`)
+  - [`CONF-002` — CONF-002: SPEC-006 InteractiveBackend, Native PTY Multiplexer, Streaming Attach & Feature Toggle Conformance Suite](./specs/CONF-002.md) (`accepted`)
+  - [`CONF-003` — CONF-003: Host-Runner Core, Debug-Attach, Supervision, Unstuck & WakeHook Conformance Suite (SPEC-001, SPEC-003, SPEC-004)](./specs/CONF-003.md) (`accepted`)
+  - [`CONF-004` — CONF-004: Cross-UID 0660 Socket ACL, LOCAL_PEERCRED & MaxRecords Compaction Conformance Suite (SPEC-008)](./specs/CONF-004.md) (`accepted`)
+  - [`CONF-005` — CONF-005: SessionHost CLI/UDS Wire Contract & Abstract RuntimeProvider Replaceability Suite (SPEC-009)](./specs/CONF-005.md) (`accepted`)
+
+---
+
+## 1. Root Axioms (Foundational Invariants)
+
+### AXIOM-001: Independent Session Host and Runner Process Boundary
+
+- **Key:** `AXIOM-001` · **Type:** `axiom` · **State:** `accepted` · **Support:** `supported` · **Depth:** `0` · **Revision:** `r3` (`rev_vznovwnt3eaiqbqotbc7ymx7ei`)
+- **Supports:** `SPEC-001`, `SPEC-003`, `SPEC-004`, `SPEC-005`, `SPEC-006`, `SPEC-007`
+
+# AXIOM-001: Independent Session Host and Runner Process Boundary
+
+Haligward Sanctuary (`github.com/relux-works/haligward-sanctuary`) is an independent supervised session host and runner boundary for long-running headless and interactive agent executions.
+
+1. **Process & Custody Separation:** A lightweight runner process holds the live child PTY/stdio handles and a bounded unread output ring (`69,633` B); the session host owns crash-durable state (`state.json` + `state.pending` fsync protocol), queuing, supervision, and control sockets so host restarts never kill running agents.
+2. **Fail-Closed Verification:** Every control RPC, peer credential check, state load, fence transition, and debug-attach grant MUST fail closed with deterministic refusal codes and zero silent repair.
+3. **Out-of-Scope Sibling Boundaries:** Agent runtime adapters and launch-spec compilers (e.g., an external `RuntimeProvider` such as `haligward-pantheon`), profile curators (e.g., `haligward`), OS seat managers, credential-injecting proxies, and egress firewalls are strictly **out of scope** and interact solely via closed CLI/UDS wire contracts.
+
+---
+
+## 3. Normative Specifications (RFC 2119 / RFC 8174)
+
+### SPEC-001: Independent Host-Runner Core, Crash-Durable State Journal & Debug-Attach Contract
+
+- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r3` (`rev_5hkfbx2m3jwgrq7dfhwoivdzhy`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `CONF-003`, `REG-001`, `SPEC-008`, `SPEC-009`
+
+# SPEC-001: Independent Host-Runner Core, Crash-Durable State Journal & Debug-Attach Contract
+
+## 1. Abstract, Scope & Non-Goals
+This specification defines the foundational two-process architecture of Haligward Sanctuary (`internal/runner`, `internal/sessionhost` core & `store.go`, `internal/sessionhost/debug_*.go`): survivor continuity across host restarts, bounded unread output custody, crash-durable atomic state persistence, and the bounded debug-attach inspection/writer contract.
+
+The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
+
+**Non-Goals & Out-of-Scope Boundaries:** Agent CLI flag compilation, harness capability probing, and native session-driver implementations belong to an out-of-scope `RuntimeProvider` (`SPEC-009`). OS user isolation and credential proxying belong to out-of-scope seat and proxy providers.
+
+## 2. Terminology & Numbered Rule Inventory
+- `HS-CORE-001` (`decided`): **Two-Process Boundary (NI-1):** The child process MUST be owned by a dedicated runner process exposing a private Unix socket (`runner.sock`); the runner MUST maintain a bounded `69,633`-byte unread output ring and kernel child birth identity (`child_birth`).
+- `HS-CORE-002` (`decided`): **Survivor Continuity (NI-2):** Reopening or restarting the session host against a live runner MUST increment `state.epoch` (`epoch + 1`), re-claim the runner without terminating the child process, and reject stale-epoch requests with `stale_session`.
+- `HS-CORE-003` (`decided`): **Bounded Arbitrary UTF-8 Payloads (NI-3):** Notice `prompt` and `reference` fields MUST accept arbitrary valid UTF-8 up to `32,768` bytes without shell escaping or control-character corruption.
+- `HS-CORE-004` (`decided`): **Crash-Durable Persistence (`store.go`):** Every state mutation MUST write `state.pending` (`O_CREATE|O_EXCL|O_NOFOLLOW`, `0600`) + `fsync`, write `state.json` (<= `65,536` B `localipc.MaxFrame`) + `fsync`, rename atomically, `fsync` directory, and unlink `state.pending`. A surviving `state.pending` on reopen MUST fail closed with `state_update_unknown`.
+- `HS-CORE-005` (`decided`): **Private State Directory & Flock:** The session state directory MUST have mode `0700` (`state_directory_not_private`), and an exclusive `flock` on regular `0600` `O_NOFOLLOW` lockfile MUST prevent concurrent host instances (`host_already_active`).
+- `HS-CORE-006` (`decided`): **In-Flight Delivery Marker & Fence:** Before writing a notice to the runner, the host MUST persist `record.State = "unknown"` while releasing the state mutex across I/O. Unacknowledged writes MUST transition `state.Fence` to `"unknown"` (`reconciliation_required`) and MUST NEVER silently replay.
+- `HS-CORE-007` (`decided`): **Environment Home Precedence:** Default Sanctuary home MUST resolve strictly in order: `HALIGWARD_SANCTUARY_HOME` > `ARCHON_SANCTUARY_HOME` > `CURATOR_SESSION_HOST_HOME` > `~/.haligward/sanctuary` > `~/.archon/sanctuary`.
+- `HS-DBG-001` (`decided`): **Debug-Attach Bounded Custody:** Volatile output tail MUST be capped at `8 MiB / 15m`; private debug journal MUST be `0600`, capped at `4 MiB`, and purged at session retirement. Terminal/busy deadlines MUST enforce `15m` / `30m`.
+- `HS-DBG-002` (`decided`): **Debug-Attach Capability Grants & Writer Lease:** Attach grants MUST use 256-bit capabilities scoped to closed rights (`view`, `writer_control`, `text`, `native_response`, `stop`), a `60s` writer lease (`<= 20s` renew), and writer FSM states `{automatic, claimed, held, stopped}`.
+- `HS-DBG-003` (`decided`): **Closed Debug Refusal Envelopes:** Public launch-status refusals (`V00`–`V08`, `urn:relux:task-board:session-launch-status` v1.0.0) and host-private refusals (`V09`–`V23`, `host-debug-attach/1`) MUST return exact deterministic codes without leaking transcript contents.
+
+## 3. State Machine, Verdict Semantics & Data Model
+### Core FSMs
+- **`State.Fence`:** `open <-> held`; unacknowledged runner I/O -> `unknown` (blocks delivery until reconciliation).
+- **`Record.State`:** `queued -> unknown -> applied` (or `unknown -> queued` + `Fence=held` on freeze).
+- **`InputState`:** `{idle, busy, draft, approval, unknown, security_stop}` (`security_stop` REQUIRES `SecurityStopped == true`).
+- **`Debug.WriterState`:** `{automatic, claimed, held, stopped}`.
+
+### Three-Valued Verdict Semantics
+- **`Admit`:** Valid lock, private `0700` dir, intact `state.json` (`Sequence` contiguous, digest verified), and valid runner claim -> host enters serving state.
+- **`Refuse`:** Missing/corrupt state, leftover `state.pending`, stale epoch, unknown fence, invalid debug grant, or `<= 0` / `> 60s` server timeout fails closed with exact code.
+- **`Close`:** `stop` / `SecurityStopped` closes notice admission (`session_stopped` / `security_stopped`) and terminates cleanly after draining I/O.
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **Store Refusals:** `invalid_state_directory`, `state_directory_not_private`, `state_lock_unavailable`, `invalid_state_lock`, `host_already_active`, `state_update_unknown`, `state_missing`, `state_unreadable`, `state_not_private`, `state_corrupt`, `state_capacity_exceeded`, `state_write_failed`, `state_sync_unknown`.
+- **Host / Runner Refusals:** `stale_session`, `reconciliation_required`, `session_stopped`, `security_stopped`, `epoch_exhausted`, `runner_claim_refused`, `runner_unavailable`, `runner_closed`, `child_pipe_failed`, `child_start_failed`, `child_birth_unavailable`, `identify_conflict`.
+- **Debug-Attach Public (`V00`–`V08`):** `session_generation_stale`, `attach_not_enabled`, `attach_capability_unsupported`, `attach_admission_conflict`, `attach_unauthorized`, `attach_grant_revoked`, `attach_binding_unavailable`, `attach_binding_conflict`, `attach_in_use`.
+- **Debug-Attach Host-Private (`V09`–`V23`):** `input_writer_required`, `input_busy`, `input_observation_stale`, `input_fenced`, `input_stopped`, `input_invalid`, `input_conflict`, `input_capacity_exceeded`, `input_storage_unavailable`, `input_effect_unknown`, `input_operation_unsupported`, `interaction_unsupported`, `interaction_stale`, `interaction_owner_required`, `input_right_required`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Symlink & Permission Substitution:** All state and lock file opens MUST pass `O_NOFOLLOW` and enforce `0700` dir / `0600` file permissions so untrusted local users cannot redirect host writes.
+- **No Lock Across Blocking I/O:** `h.mu` MUST NOT be held across runner RPCs or subprocess waits, preventing control-plane deadlocks while preserving crash safety via persisted `unknown` state.
+- **PID Reuse Spoofing:** Runner identity verification MUST validate kernel child birth timestamp (`child_birth`) rather than PID alone.
+
+## 6. Conformance Matrix & Verification Gates
+| Rule IDs | Verification Target | Conformance Suite |
+|---|---|---|
+| `HS-CORE-001..007` | `internal/runner/*_test.go`, `internal/sessionhost/{host,crash,protocol}_test.go` | `CONF-003` |
+| `HS-DBG-001..003` | `internal/sessionhost/debug_{attach,input,rights,sinks,recovery,observer}_test.go` | `CONF-003` |
+- Gate: `go vet ./... && go test -race -count=1 ./internal/runner/... ./internal/sessionhost/...`.
+
+---
+
+### SPEC-003: Quiescence-Aware GoalChains, Hot-Reloadable Auto-Unstuck, Reminders, Dual-Mode Switch, Freeze/Unfreeze & 3-Mode Access Control
+
+- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r5` (`rev_hpdnxqh66najygrhgr7c7amty4`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `CONF-003`, `REG-001`, `SPEC-009`
+
+# SPEC-003: Quiescence-Aware GoalChains, Hot-Reloadable Auto-Unstuck, Reminders, Dual-Mode Switch, Freeze/Unfreeze & 3-Mode Access Control
+
+## 1. Abstract, Scope & Non-Goals
+This specification defines the supervision control plane of Haligward Sanctuary: True Quiescence detection (`NI-4`), ordered multi-step `GoalChain` continuation and self-goal authorization, periodic/one-shot/event-triggered `Reminders` with latest-wins coalescing, hot-reloadable `Auto-Unstuck` rules, `headless` <-> `interactive` dual-mode switching, dynamic model/reasoning self-switch (`model.set`/`model.revert`), fleet `freeze`/`unfreeze`, and the 3-mode access ceiling (`locked` < `local` < `remote`).
+
+The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
+
+**Non-Goals & Out-of-Scope Boundaries:** Harness-specific flag translation for `model.set` or `up` belongs to an out-of-scope `RuntimeProvider` (`SPEC-009`). Host VPN/network switching is external; `freeze`/`unfreeze` solely halts Sanctuary-managed activity cleanly during host transitions.
+
+## 2. Terminology & Numbered Rule Inventory
+- `HS-SUP-001` (`decided`): **True Quiescence (NI-4):** A session is truly quiescent iff `InputState == idle` AND `(CountDescendantProcesses(RunnerPID) + activeBackgroundTasks == 0)` continuously for `>= GraceMs` (default `500ms`). Goal continuation nudges and step transitions MUST NOT fire while descendant work is active.
+- `HS-SUP-002` (`decided`): **Multi-Step `GoalChain`:** A `Goal` carries ordered `Steps[]`, `CurrentIndex`, `GraceMs` (default `500`), and `MaxNudges` (default `10`). Each step MAY attach an external predicate (`CheckCmd` or board story check). Advancing an active step MUST fail closed (`goal_predicate_unmet:<reason>`) if its predicate fails, transition to the next step on quiescence, or mark the chain `satisfied`/`completed` on the final step.
+- `HS-SUP-003` (`decided`): **Self-Goal Token Auth:** Injected 128-bit hex `HALIGWARD_SESSION_SELF_TOKEN` (compat: `ARCHON_SESSION_SELF_TOKEN`, `CURATOR_SESSION_SELF_TOKEN`) MUST be compared in constant time (`subtle.ConstantTimeCompare`). When `features.agent_self_goals == true`, self-goal RPCs (`goal.set`, `goal.advance`, `goal.clear`) MUST succeed even in `access_mode = locked`.
+- `HS-SUP-004` (`decided`): **Reminders & Latest-Wins Coalescing:** Reminders support periodic (`every_seconds`), one-shot (`after_seconds`, forces `once=true`), or event-triggered (`trigger_event`). Pending interactive reminders (`reminder:<id>`) and headless reminders (`rem-<id>-*`) MUST coalesce latest-wins in place without accumulating duplicate queued items.
+- `HS-SUP-005` (`decided`): **Hot-Reloadable Auto-Unstuck:** Rule configs (`HALIGWARD_UNSTUCK_CONFIG` > `ARCHON_UNSTUCK_CONFIG` > `CURATOR_UNSTUCK_CONFIG` > `~/.haligward/sanctuary/unstuck.{json,toml}`) MUST hot-reload via `(mtime, size)` stat checks, enforcing per-rule cooldowns and `MaxRetries` ceilings.
+- `HS-SUP-006` (`decided`): **Dual-Mode Switch:** `switch_mode` MUST transition between `headless` and `interactive` (`native` default | `tmux`) while preserving `GoalChain`, `Reminders`, `WakeHooks`, and `Selection`.
+- `HS-SUP-007` (`decided`): **Dynamic Model/Reasoning Self-Switch:** `model.set` MUST validate vendor/model/reasoning, save `SavedSelection` when `--revert-on goal_step|quiescent` is armed, and automatically restore `SavedSelection` on the armed event or explicit `model.revert`.
+- `HS-SUP-008` (`decided`): **Fleet Freeze & Unfreeze:** `freeze` MUST record `PreFreezeFence`, set `Frozen = true`, halt supervision tickers/GoalChain/Reminders/WakeHooks, suspend tracked process groups, and persist state; `unfreeze` MUST resume processes, restore `PreFreezeFence`, and flush deferred events.
+- `HS-SUP-009` (`decided`): **3-Mode Access Control Ceiling:** Access modes form a strict rank `locked (1) < local (2) < remote (3)`. Sessions MUST NOT exceed the global `features.json` ceiling (`access_exceeds_global_ceiling`). A session started in `locked` mode MUST remain immutably locked (`locked_access_immutable`). `remote` mode MUST require mutual TLS 1.3 with Ed25519 `authorized_keys`.
+- `HS-SUP-010` (`decided`): **Feature Flag Governance:** Global feature toggles (`auto_unstuck`, `wake_hooks`, `reminders`, `model_switch`, `agent_self_goals`, `external_prompt`, `auto_supervisor_hook`, `interactive_backend`, `interactive_scrollback_lines`, `interactive_scroll_mode`, `interactive_detach_key`) MUST fail closed on unknown keys (`unsupported_feature_key`) or out-of-range values (`invalid_feature_value`).
+
+## 3. State Machine, Verdict Semantics & Data Model
+- **`Goal.State`:** `inactive -> active -> satisfied|completed|exhausted` (`exhausted` when `nudges_sent >= MaxNudges`).
+- **`GoalStep.State`:** `pending -> active -> satisfied`.
+- **`AccessMode`:** `locked` (external prompts refused `access_locked`; self-goal allowed if enabled) | `local` (Unix IPC + peercred) | `remote` (TLS 1.3 + Ed25519 client cert).
+- **`Frozen`:** `false -> true (Freeze)` -> `false (Unfreeze)`.
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **Refusal Codes:** `access_locked`, `locked_access_immutable`, `unsupported_access_mode`, `access_exceeds_global_ceiling`, `unsupported_feature_key`, `invalid_feature_value`, `invalid_goal_objective`, `goal_not_active`, `goal_predicate_unmet:<reason>`, `invalid_reminder`, `invalid_reminder_id`, `invalid_reminder_schedule`, `invalid_unstuck_rule`, `invalid_unstuck_action`, `invalid_unstuck_regex`, `invalid_unstuck_limits`, `invalid_model_selection`, `invalid_revert_event`, `unsupported_execution_mode`, `remote_access_not_enabled`, `unauthorized_ed25519_key`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Privilege Escalation Prevention:** An agent inside a `locked` session MUST NOT lift its own access mode or bypass `external_prompt=false`. Self-goal tokens grant ONLY `goal.*` operations on the agent's own session.
+- **Unbounded Nudge Loops:** `MaxNudges` caps automated continuation; hitting `MaxNudges` transitions `Goal.State = exhausted` and fires `goal_stalled` to the supervisor instead of burning tokens infinitely.
+- **Remote Exposure:** `remote` mode refuses startup if `authorized_keys` is missing/empty (`no_authorized_keys`) or non-Ed25519 (`client_key_not_ed25519`).
+
+## 6. Conformance Matrix & Verification Gates
+| Rule IDs | Verification Target | Conformance Suite |
+|---|---|---|
+| `HS-SUP-001..003` | `internal/goal/goal_test.go`, `internal/sessionhost/story003_test.go` | `CONF-003` |
+| `HS-SUP-004..008` | `internal/unstuck/unstuck_test.go`, `internal/sessionhost/{reminders,freeze,model_switch}_test.go` | `CONF-003` |
+| `HS-SUP-009..010` | `internal/sessionhost/{server,haligward_compat}_test.go` | `CONF-003` |
+- Gate: `go vet ./... && go test -race -count=1 ./internal/goal/... ./internal/unstuck/... ./internal/sessionhost/...`.
+
+---
+
+### SPEC-004: Supervisor Escalation Subscriptions (WakeHooks), Modal Dialog Scanning & Refusal Auto-Reframe
+
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_64y2rk2ebg2wb7safinv66jbp4`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `CONF-003`, `REG-001`
+
+# SPEC-004: Supervisor Escalation Subscriptions (WakeHooks), Modal Dialog Scanning & Refusal Auto-Reframe
+
+## 1. Abstract, Scope & Non-Goals
+This specification defines Sanctuary's event-driven supervisor escalation layer (`WakeHooks`), interactive screen readiness & modal dialog scanning (`IsInputReady`, `ExtractActiveStatusWindow`, `ExtractModalTailWindow`), the 8 built-in `Auto-Unstuck` rules (including modal navigation and defensive security-review refusal auto-reframe), and bounded exhaustion escalation.
+
+The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
+
+**Non-Goals & Out-of-Scope Boundaries:** Supervisor decision-making, task delegation, and multi-agent routing policies live in external orchestrators/leads (out of scope). Sanctuary guarantees deterministic detection, deduplicated notification delivery, and bounded retry without blocking host shutdown.
+
+## 2. Terminology & Numbered Rule Inventory
+- `HS-WAKE-001` (`decided`): **Closed Wake Event Set:** WakeHooks support exactly 6 events: `quiescent`, `goal_step`, `goal_completed`, `goal_stalled`, `unstuck`, and `intervention_needed` (accepted alias: `supervisor_required`). Unknown events MUST be refused with `invalid_wake_hook`.
+- `HS-WAKE-002` (`decided`): **Default Repeatable Supervisor Events:** `DefaultSupervisorWakeEvents` MUST equal `["intervention_needed", "goal_stalled", "goal_completed"]`. Standing repeatable hooks (`--repeatable` / `Once: false`) and `auto_supervisor_hook` (`sup-<parent>-<self>`) MUST exclude `quiescent` by default to prevent false wakeups on routine reminders; `quiescent` MUST remain explicitly opt-in (`--on quiescent` or `--once --on quiescent`).
+- `HS-WAKE-003` (`decided`): **Deduplication & Repeatable vs One-Shot:** Every WakeHook MUST deduplicate identical events via `LastTriggerKey`. One-shot hooks (`Once: true`) MUST remove themselves atomically upon successful delivery; repeatable hooks (`Once: false`) MUST remain registered across distinct occurrences.
+- `HS-WAKE-004` (`decided`): **Cross-UID & Multi-Target Delivery:** WakeHooks MUST support `TargetExecution` (with optional explicit cross-UID `TargetSocket`), `TmuxSession` (preferring host UDS first and respecting frozen markers), and `Command` (`sh -c`, 5s timeout, exporting `HALIGWARD_WAKE_*` and compat `ARCHON_WAKE_*`).
+- `HS-WAKE-005` (`decided`): **Empty-Input Draft Guard & Modal Detection (`IsInputReady`):** Inspecting the last 30 screen lines MUST classify: modal overlays (`enter to confirm`, `enter to select`, `↑/↓ to navigate`, `enter continue · esc skip`, `safeguards flagged this session`, `☐ model switch`) -> `modal_menu`; active generation indicators (`esc to cancel`, `esc to interrupt`, `ctrl+c to interrupt`, `running command...`, `● running (`, braille spinners) -> `agent_generating`; prompt markers (`>`/`❯`/`›`) with user draft -> `user_typing` / `user_typing_multiline`; empty prompt -> `input_empty`.
+- `HS-WAKE-006` (`decided`): **Dual-Window Unstuck Evaluation:** When `input_empty`, Sanctuary MUST scan `ExtractActiveStatusWindow` (up to 6 non-markdown lines above prompt). When `modal_menu` or `no_prompt_found`, Sanctuary MUST scan `ExtractModalTailWindow` (last 16 non-empty lines) in `onlyModal = true` mode matching strictly rules with `MatchWhenModal`, `ActionKeys`, or `ActionNotifySupervisor`.
+- `HS-WAKE-007` (`decided`): **8 Built-In Unstuck Rules:** Implementations MUST ship built-in rules covering model-switch/update modals (`codex-stay-on-model`, `codex-update-skip`), workspace trust & safeguard modals (`claude-workspace-trust-confirm`, `claude-safeguard-flag-stay`, `workspace-trust-confirm`), transient stream drops (`transient-stream-drop-retry`), defensive audit refusal reframe (`security-review-refusal-reframe`, `MaxRetries: 1`, `NotifySupervisor: true`), and generic system dialogs (`harness-system-dialog`).
+- `HS-WAKE-008` (`decided`): **Exhaustion Escalation:** When a matched rule reaches `count >= MaxRetries`, Sanctuary MUST emit a one-time `ActionNotifySupervisor` (`Exhausted: true`) firing both `unstuck` and `intervention_needed` so the supervising lead intervenes cleanly.
+
+## 3. State Machine, Verdict Semantics & Data Model
+- **Screen Readiness State:** `agent_generating` | `user_typing` | `user_typing_multiline` | `modal_menu` | `no_prompt_found` | `input_empty`.
+- **WakeHook Lifecycle:** `Registered -> Fired(dedup by LastTriggerKey) -> [Removed if Once | Active if !Once]`.
+- **Verdict Semantics:** `Admit` (valid event + valid target + `wake_hooks` enabled); `Refuse` (`wake_hooks_disabled`, `invalid_wake_hook`, `invalid_wake_hook_target`); `Close` (one-shot hook removed after delivery or explicit `hook.remove`/`hook.clear`).
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **UDS Ops:** `hook.add`, `hook.list`, `hook.remove`, `hook.clear`.
+- **CLI:** `haligward-sanctuary hooks add|subscribe-supervisor|list|remove|clear`, `rules list|add|test`.
+- **Refusal Codes:** `wake_hooks_disabled`, `invalid_wake_hook`, `invalid_wake_hook_target`, `invalid_unstuck_rule`, `invalid_unstuck_action`, `invalid_unstuck_regex`, `invalid_unstuck_limits`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Draft Preservation:** Sanctuary MUST NEVER inject reminders, nudges, or WakeHook text into an interactive terminal while a human operator is mid-draft (`user_typing*`) or while an agent is actively generating (`agent_generating`).
+- **Bounded Command Execution:** Command-target WakeHooks MUST enforce a hard 5-second timeout and MUST NOT block host shutdown or freeze transitions.
+- **No Unbounded Reframe Loops:** `security-review-refusal-reframe` is strictly bounded to `MaxRetries = 1`, escalating to `intervention_needed` on repeat refusal rather than looping.
+
+## 6. Conformance Matrix & Verification Gates
+| Rule IDs | Verification Target | Conformance Suite |
+|---|---|---|
+| `HS-WAKE-001..004` | `internal/sessionhost/wakehooks_test.go`, `internal/sanctuarycli/hooks_defaults_test.go` | `CONF-003` |
+| `HS-WAKE-005..008` | `internal/unstuck/unstuck_test.go`, `internal/sessionhost/reminders_test.go` | `CONF-003` |
+- Gate: `go vet ./... && go test -race -count=1 ./internal/unstuck/... ./internal/sessionhost/... ./internal/sanctuarycli/...`.
+
+---
+
+### SPEC-005: Two-Tier Interactive Notice Delivery (Out-of-Band Wait + Atomic Tmux Paste-Buffer), Urgent Preemption, and Large-Payload Framing
+
+- **Key:** `SPEC-005` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_wmy3ao2wbhi47gfpyjm6xo2t7e`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `CONF-001`
+
+1. Abstract, Scope & Non-Goals
+This specification defines the Two-Tier Interactive Notice Delivery architecture, Priority/Urgent Preemption (--urgent, --interrupt), Large-Payload Runner Framing (16 KiB-32 KiB), and Quiescence/Repeatable WakeHook invariants for Haligward Sanctuary (swarma-session-host / haligward-sanctuary). Non-goals: replacing runner process isolation (AXIOM-001), expanding localipc.MaxFrame past 64 KiB, or mutating unmanaged sibling sessions without explicit operator targeting.
+
+2. Terminology & Numbered Rule Inventory
+- AS-DELIV-001 (state: decided): Tier 1 Out-of-Band Socket Channel. The host MUST expose a blocking Unix-socket control operation ("wait") via `haligward-sanctuary wait --execution <id> [--timeout <dur>] [--format json|text]`. While >=1 live `wait` subscriber is connected to `host.sock`, `FlushInteractiveQueue` MUST deliver queued notices exclusively over `host.sock` and MUST NOT invoke `tmux` (`CapturePane`, `SendKeys`, or `PasteMessage`).
+- AS-DELIV-002 (state: decided): Two-Phase Atomic ACK & Unacked Fallback. Upon delivering a batch of `PendingInteractive` items with a unique `delivery_id` to a live `wait` subscriber, the host MUST retain those items in durable state until the subscriber transmits a matching `WaitAck{delivery_id}` on the same connection. Upon receiving a valid ACK, the host MUST atomically remove only the acknowledged item IDs and persist `state.json`; the CLI MUST print the delivered batch to stdout and exit 0. If the subscriber disconnects or times out before ACKing, the host MUST NOT dequeue the items, MUST unregister the dead subscriber, and MUST allow Tier 2 fallback once 0 live subscribers remain.
+- AS-DELIV-003 (state: decided): Tier 2 Atomic Paste & Elimination of Char-by-Char Message Typing. When 0 live `wait` subscribers are connected, `OSTmuxDriver` MUST NOT use `tmux send-keys -l` for message payloads. Message payloads MUST be loaded via stdin into a uniquely named tmux buffer (`tmux load-buffer -b sanctuary-<id> -`), pasted atomically with bracketed paste and auto-delete (`tmux paste-buffer -d -p -b sanctuary-<id> -t <session>`), settled, submitted with `Enter`, and verified via `CapturePane` submission probe (re-sending `Enter` up to 2 times if the prompt still holds the tail snippet).
+- AS-DELIV-004 (state: decided): Empty-Input Draft Guard. Before any Tier 2 tmux message delivery, the host MUST inspect the bottom prompt region (`>`, `❯`, `›`, stripping right-sidebars) via `CapturePane`. If the agent is generating, a modal dialog is open, or human draft text is present in the prompt box (single-line or multi-line), delivery MUST be deferred with items retained in `PendingInteractive`.
+- AS-DELIV-005 (state: decided): Priority & Urgent Preemption (--urgent / --interrupt). `Notice` and `InteractiveQueueItem` MUST support `urgent` priority and `Notice` MUST support `interrupt` preemption (`interrupt: true` implies `urgent: true`). Urgent items MUST be inserted ahead of all queued normal items (FIFO among urgent items) while keeping persisted `Records` sequences strictly monotonic (`1..N`) and immutable for already-issued (`unknown`/`applied`) records. Urgent enqueue MUST wake live `wait` subscribers immediately. Explicit `--interrupt` MUST preempt runaway headless turn descendants (`goal.ListDescendantPIDs(runnerPID)`) via bounded `SIGINT` -> `SIGTERM` -> `SIGKILL` escalation WITHOUT terminating the runner loop PID itself; in interactive bare-TUI mode (0 live `wait` subscribers) `--interrupt` MUST emit `Escape` to cancel active generation before front-of-queue delivery. Both flags MUST enforce `AccessLocked`/`ExternalPrompt` and `Frozen` holds.
+- AS-DELIV-006 (state: decided): Large-Payload Framing (16 KiB-32 KiB). `runner.Server.write` MUST admit valid writes up to `runner.MaxWrite = 32768` bytes (matching `host.go` notice limits and fitting base64-encoded inside `localipc.MaxFrame = 65536`). Fixture delivery and `reconcileAppliedFixtureRecords` MUST read runner output across chunk boundaries (`OutputChunk = 4096`) starting from `BaseOffset` until `AtTail` or `Applied`, and `cmd/session-fixture` MUST support lines >=32 KiB so 16 KiB+ notices apply cleanly with `fence: open` (never `fence: unknown`).
+- AS-DELIV-007 (state: decided): Quiescence & Repeatable WakeHooks. `goal.AddBackgroundTask` transitioning registered tasks from >0 to 0 on an active goal MUST seed `IdleSince` to start the grace clock. `StepGoal` MUST suppress `WakeEventQuiescent` during `waiting_grace_period` and `nudge_cooldown`, and MUST fire `WakeEventQuiescent` once per `(goal_id, step_index)` upon reaching true quiescence after `GraceMs` elapses. `StepGoal` MUST also fire `WakeEventGoalCompleted` on transition into `StatusSatisfied` or `StatusCompleted`. Repeatable (`Once: false`) WakeHooks MUST fire on every distinct trigger key; one-shot (`Once: true`) hooks MUST auto-remove after firing once.
+- AS-DELIV-008 (state: decided): Guide Documentation. `RenderGuide` MUST document `haligward-sanctuary wait` (Tier 1 reactive wake), Tier 2 fallback, and `--urgent`/`--interrupt` preemption.
+
+3. State Machine, Three-Valued Verdict Semantics & Data Model
+- Verdicts: Admit (valid PeerUID, non-frozen, open access/feature policy, valid schema -> deliver/enqueue), Refuse (deterministic closed codes: `stale_session`, `host_unavailable`, `access_locked`, `invalid_notice`, `invalid_request`, `write_refused`, `timeout`), Close (corrupt state, dead runner, or lost write receipt -> `fence: unknown`, fail closed).
+- Wait FSM: `connecting` -> `waiting` -> (`delivering` -> `acked` [dequeue + exit 0] | `unacked_disconnect` [retain + unregister]) | `timeout` [exit 124] | `closed` [host shutdown].
+- Frozen invariant: While `State.Frozen == true`, neither Tier 1 `wait` nor Tier 2 `paste-buffer` nor `--interrupt` signals may fire; urgent items remain ordered at the front of the queue until `Unfreeze`.
+
+4. Wire / CLI / Config / Registry Contract
+- Control socket ops on `host.sock` (JSON line frames bounded by `localipc.MaxFrame = 64 KiB`, `DisallowUnknownFields`):
+  - `Request`: adds `wait_timeout_ms` (`int64, omitempty`), `Notice.urgent` (`bool, omitempty`), `Notice.interrupt` (`bool, omitempty`).
+  - `Response`: adds `wait_delivery` (`*WaitDelivery, omitempty`), `interrupted_pids` (`[]int, omitempty`).
+  - `WaitAck`: `{"delivery_id":"<id>"}` sent by `wait` client on the same Unix socket after receiving `WaitDelivery`.
+  - Wait connections MUST use an independent subscriber cap so blocking waiters NEVER starve short RPC `slots`.
+- CLI:
+  - `haligward-sanctuary wait [--execution <id>] [--timeout <dur>] [--format json|text]` (exit 0 on delivery+ACK, exit 124 on timeout, exit 1 on host error, exit 2 on invalid args).
+  - `haligward-sanctuary enqueue|send ... [--urgent] [--interrupt]`.
+
+5. Honest Threat Model, Security & Access Control Invariants
+- Kernel `PeerUID` equality (`uid == os.Getuid()`) enforced on every `host.sock` `wait` and `enqueue` connection.
+- Buffer names sanitized to `[A-Za-z0-9._-]` (`sanctuary-<id>`); payloads piped strictly over stdin to `tmux load-buffer -b <buf> -` (never interpolated into a shell command string -> zero shell injection).
+- `--interrupt` MUST NEVER signal PID <= 1, the host daemon PID, or `runnerPID` itself — ONLY verified descendants of `runnerPID`.
+- `AccessLocked` and `Features.ExternalPrompt == false` MUST refuse external `--urgent`/`--interrupt` enqueues with `access_locked`.
+
+6. Conformance Matrix, Vector Suites & Mutation/Race Gates
+- Linked executable suite `CONF-001` (`internal/sessionhost/delivery_conformance_test.go`, `internal/runner/runner_test.go`, `internal/sessionhost/wakehooks_test.go`):
+  - V1: Tier 1 `wait` blocks, wakes immediately on enqueue/WakeHook, prints JSON/text, ACKs, atomically dequeues, 0 tmux calls.
+  - V2: Tier 1 `wait` disconnect without ACK retains items and allows Tier 2 fallback.
+  - V3: Tier 1 `wait` timeout exits cleanly (`timeout`) without mutating queue; wait does not starve concurrent `status`/`enqueue` RPCs.
+  - V4: Tier 2 Empty-Input Draft Guard defers on `>`, `❯`, `›` user drafts, multiline drafts, right-sidebar panes, generating spinners, and modals; flushes atomically via `load-buffer`/`paste-buffer` when empty.
+  - V5: `--urgent` preempts normal backlog in both `PendingInteractive` and headless `Records` while maintaining monotonic `Sequence` and runner write sequence invariants.
+  - V6: `--interrupt` terminates runaway headless descendant process without killing runner loop, delivers urgent notice immediately, and respects `AccessLocked` & `Frozen`.
+  - V7: 16 KiB+ (e.g. 20 KiB) single-line JSON notice writes cleanly through runner and fixture, applies with `fence: open`, and reconciles across >4 KiB chunks.
+  - V8: Quiescence grace-period suppression + post-grace `WakeEventQuiescent` firing + repeatable vs one-shot `intervention_needed` WakeHooks.
+- Gates: `go vet ./...`, `go test -race -count=1 ./...` on build host, disposable tmux live E2E smoke test, `axiloom validate --strict` (0/0).
+
+---
+
+### SPEC-006: Interactive Terminal Backend Abstraction (Native PTY Multiplexer vs Tmux), Streaming Attach/Resize/Detach, and Feature Toggle
+
+- **Key:** `SPEC-006` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r3` (`rev_bqolyaw3epjsrpubzyghsaqb5q`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `CONF-002`
+
+1. Abstract, Scope & Non-Goals
+This specification defines the vendor-neutral `InteractiveBackend` abstraction, two swappable backend implementations (`tmux` and Sanctuary-owned `native` PTY multiplexer), bidirectional streaming `attach` (with raw-mode termios restoration, `SIGWINCH` resize, and clean detach over `host.sock` and TLS 1.3), and the declarative `interactive_backend` feature toggle (`tmux` | `native`, default `tmux`) for Haligward Sanctuary. Non-goals: removing `tmux` support before owner verification, adding third-party CGO dependencies, or weakening Tier 1 `haligward-sanctuary wait` priority or `AccessLocked` invariants.
+
+2. Terminology & Numbered Rule Inventory
+- AS-IBACK-001 (state: decided): Declarative Feature Toggle & Precedence. `Features.InteractiveBackend` MUST accept only `"tmux"` or `"native"` (empty resolves to `"tmux"`); any other value MUST fail closed with `unsupported_interactive_backend`. Resolution precedence MUST be: (1) explicit CLI flag `--interactive-backend`, (2) persisted session `State.InteractiveBackend`, (3) global config `~/.haligward/sanctuary/config.json` `features.interactive_backend` (set via `haligward-sanctuary features set interactive_backend native|tmux`), (4) default `"tmux"`.
+- AS-IBACK-002 (state: decided): Vendor-Neutral `InteractiveBackend` Seam. `internal/sessionhost` MUST define `InteractiveBackend` covering lifecycle (`Start`, `Stop`, `IsAlive`, `ProcessPID`), screen observation (`CaptureScreen`), Tier 2 delivery (`PasteMessage`, `SendKeys`), and resizing (`Resize`), plus optional `StreamAttachableBackend` (`AttachStream`). `dualmode.go`, `reminders.go`, `wakehooks.go`, `host.go`, and `server.go` MUST operate through `InteractiveBackend` rather than hard-wiring `tmux`. Active `interactive_backend` MUST be exposed in `status`, `inspect`, `list`, `guide`, and `SKILL.md`.
+- AS-IBACK-003 (state: decided): `tmux` Backend Compatibility. `TmuxBackend` MUST wrap `TmuxDriver` (`OSTmuxDriver`) behind `InteractiveBackend`, preserving 100% of `SPEC-005` Tier 2 atomic `load-buffer`/`paste-buffer -d -p`, Empty-Input Draft Guard, and existing `TmuxDriver` test seams with zero regression.
+- AS-IBACK-004 (state: decided): `native` PTY Multiplexer & Virtual Screen Tracker. `NativeBackend` MUST spawn and own interactive sessions directly on a real OS PTY master fd (`setsid` + controlling tty) with zero `tmux` dependency, surviving client disconnects cleanly. It MUST maintain a bounded raw replay buffer and an ANSI/VT virtual screen grid (`vtScreen`) so `CaptureScreen` returns clean plain text (stripping escape sequences) that accurately powers `IsInputReady` / Empty-Input Draft Guard and Auto-Unstuck supervision, and re-attach restores visible state and triggers `SIGWINCH`.
+- AS-IBACK-005 (state: decided): Bidirectional Streaming Attach, Resize, Detach & Access Control. `host.sock` (kernel `PeerUID`) and TLS 1.3 (`ServeTLS`, Ed25519 `authorized_keys`) MUST support `ControlOperation("attach")` without starving short RPC `slots`. `attach` MUST enforce `AccessLocked` and `Features.ExternalAttach == false` (refusing with `access_locked`). The CLI `haligward-sanctuary attach` MUST enter raw mode on TTY stdin, stream bidirectional PTY bytes and `SIGWINCH` window-size updates, support clean detach (`Ctrl-] d` by default, configurable via `--detach-key`, plus doubled prefix for literal byte), support safe concurrent/re-attach without terminal corruption, and strictly restore original `termios` on detach, remote EOF, child exit, or signal.
+- AS-IBACK-006 (state: decided): Tier 1 Priority & Tier 2 Native Bracketed Paste. Tier 1 `haligward-sanctuary wait` MUST remain the strict primary delivery path on BOTH `native` and `tmux` backends: while >=1 live `wait` subscriber is connected, `FlushInteractiveQueue` MUST perform ZERO `CaptureScreen`, `PasteMessage`, `SendKeys`, or PTY master writes. On Tier 2 fallback (0 live `wait` subscribers) under `native`, `PasteMessage` MUST check Empty-Input Draft Guard via `CaptureScreen` and write atomic bracketed paste (`\x1b[200~...\x1b[201~`) + settle + `\r` directly to the PTY master fd with submission probe verification (zero `tmux` subprocesses).
+
+3. State Machine, Three-Valued Verdict Semantics & Data Model
+- Verdicts: Admit (valid backend name, PeerUID/Ed25519 authorized, `ExternalAttach == true` -> attach/start/deliver), Refuse (closed deterministic codes: `unsupported_interactive_backend`, `access_locked`, `stale_session`, `invalid_request`, `native_session_not_found`, `attach_unsupported`, `host_unavailable`), Close (PTY child exit or host close -> send `AttachFrame{kind:"exit"}`, restore termios, close stream cleanly).
+- Attach Stream FSM: `handshake` -> `streaming` (replay snapshot -> live output + input + resize) -> `detached` (client sends `detach`, PTY stays alive) | `exited` (PTY child exited, server sends `exit`) | `disconnected` (EOF/error, PTY stays alive, client unregisters).
+
+4. Wire / CLI / Config / Registry Contract
+- `Request` adds `attach_rows`, `attach_cols` (`uint16, omitempty`) and `interactive_backend` (`string, omitempty`).
+- `State` and `SessionSummary` add `interactive_backend` (`string, omitempty`).
+- `Features` adds `interactive_backend` (`string, omitempty`).
+- `AttachFrame` (JSON line over `host.sock` or TLS 1.3, bounded by `localipc.MaxFrame = 64 KiB`, `DisallowUnknownFields`): `{kind: "output"|"input"|"resize"|"detach"|"exit", data?: []byte, rows?: uint16, cols?: uint16}`.
+- CLI:
+  - `haligward-sanctuary features list|get|set [--home <dir>] [key [value]]`
+  - `haligward-sanctuary inspect [--execution <id>] [--socket <path>] [--remote <addr> --identity <key>]`
+  - `haligward-sanctuary start|serve ... [--interactive-backend native|tmux] [--cmd "<command>"]`
+  - `haligward-sanctuary switch-mode ... [--interactive-backend native|tmux]`
+  - `haligward-sanctuary attach [--execution <id>] [--interactive-backend native|tmux] [--detach-key ctrl-]] [--remote <addr> --identity <key>]`
+
+5. Honest Threat Model, Security & Access Control Invariants
+- Every `host.sock` `attach` verifies kernel `PeerUID == os.Getuid()`; every TLS 1.3 `attach` verifies mutual Ed25519 key in `authorized_keys`.
+- `AccessLocked` and `Features.ExternalAttach == false` MUST refuse `attach` with `access_locked` before opening any PTY stream.
+- PTY master fd MUST be opened with `O_CLOEXEC` so child processes never inherit the master fd; slave fd MUST be closed in parent immediately after spawn.
+- Raw mode restoration MUST run via `defer` and signal handling so local terminals are never stranded in raw mode.
+- Zero external CGO or unvetted dependencies: pure Go stdlib + OS `syscall` PTY/termios ioctls.
+
+6. Conformance Matrix, Vector Suites & Mutation/Race Gates
+- Linked executable suite `CONF-002` (`internal/sessionhost/interactive_backend_conformance_test.go`):
+  - V1: Feature toggle persistence (`LoadGlobalConfig`/`SaveGlobalConfig`), precedence (CLI flag > session state > global config > `"tmux"`), and fail-closed refusal on invalid backend names.
+  - V2: `TmuxBackend` parity (lifecycle, `CaptureScreen`, Tier 2 atomic `PasteMessage`, Empty-Input Draft Guard).
+  - V3: `NativeBackend` PTY lifecycle (`Start` with `setsid`, `IsAlive`, `ProcessPID`, `CaptureScreen` via `vtScreen` ANSI stripping, `Stop`) with ZERO `tmux` usage.
+  - V4: `NativeBackend` Tier 1 `wait` strict priority (0 PTY master writes while waiter connected) + Tier 2 Empty-Input Draft Guard deferral on draft text + atomic bracketed paste (`\x1b[200~...\x1b[201~` + `\r`) when empty.
+  - V5: Streaming `attach` over `host.sock` AND remote TLS 1.3: bidirectional I/O, `SIGWINCH` `Resize` (`TIOCSWINSZ`/`TIOCGWINSZ`), clean detach (`Ctrl-] d`, doubled prefix literal), re-attach replay restoration, and `AccessLocked`/`ExternalAttach=false` refusal (`access_locked`).
+  - V6: `MakeRaw` + `RestoreTerm` termios round-trip restoration against a real PTY fd.
+- Gates: `go vet ./...`, `go test -race -count=1 ./...` on `work-mac`, live disposable `native` E2E smoke test without `tmux`, `axiloom validate --strict` (0/0).
+
+---
+
+### SPEC-007: Post-Reboot WakeHook Resilience (Bounded Backoff Retry) and Sanctuary Doctor (HS-RES-001..005)
+
+- **Key:** `SPEC-007` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_4aqw3fdh4kuglpz4cwnwi2mgmm`)
+- **Grounded On:** `AXIOM-001`
+
+## 1. Abstract, Scope & Non-Goals
+Governs post-reboot WakeHook delivery resilience and diagnostic auditing in `haligward-sanctuary` (CTO RETR-014).
+
+Scope:
+- Bounded backoff retry on transient target IPC transport errors in `Host.FireWakeHooks` (`internal/sessionhost/wakehooks.go`) preserving instant non-blocking shutdown on caller or host context cancellation.
+- `haligward-sanctuary doctor` (`internal/sessionhost/doctor.go`, `internal/sanctuarycli/doctor.go`) auditing active `host.sock` liveness, WakeHook target reachability/delivery errors, corrupt state files, and broken symlinks across session directories.
+- Public-by-default hygiene hardening (`.axiloom.json` gitignored, portable `axiloom` lookup in `internal/goal/proctree.go`).
+
+Non-Goals:
+- Infinite retry loops or retrying non-transient semantic refusals (`access_locked`, `invalid_request`, `frozen`).
+
+## 2. Terminology & Numbered Rule Inventory
+Keywords MUST, MUST NOT, REQUIRED, SHALL, SHOULD, MAY follow RFC 2119 / RFC 8174.
+- `HS-RES-001` (decided): Bounded Transient Retry — `FireWakeHooks` MUST retry `target_execution` deliveries on transient transport errors (`host_unavailable`, `ECONNREFUSED`, `ENOENT`, `EOF`, `host_request_unknown`, `host_response_unknown`, `epoch_mismatch`) using bounded exponential backoff (default `[250ms, 500ms, 1s, 2s, 4s]`, max 6 attempts).
+- `HS-RES-002` (decided): Non-Blocking Shutdown & Isolation — Retry waits MUST cancel immediately on caller `ctx.Done()` or host `h.ctx.Done()`, MUST respect caller deadlines without starving sibling hooks (concurrent per-hook dispatch), and MUST NOT retry non-transient codes such as `access_locked`.
+- `HS-RES-003` (decided): Recovery & Failure Observability — Retry recovery MUST clear `WakeHook.LastDeliveryError` and emit a recovery diagnostic; exhausted retries MUST record the concrete transport error and attempt count on `WakeHook.LastDeliveryError`.
+- `HS-RES-004` (decided): Sanctuary Doctor Audit Surface — `haligward-sanctuary doctor [--home] [--execution] [--active-only] [--json] [--strict] [--timeout]` MUST audit `host.sock` liveness (`corrupt_state_json`, `host_unhealthy_status`, `host_dead_runner_alive`, `stale_host_socket`), `WakeHooks` (`wakehook_missing_target`, `wakehook_target_unreachable`, `wakehook_delivery_error`), and broken symlinks (`broken_symlink`, bounded non-following walk avoiding cycles).
+- `HS-RES-005` (decided): Deterministic Exit Contract — `doctor` MUST exit `0` when `error_count == 0` (and `warn_count == 0` under `--strict`), `1` when findings violate the gate, and `2` on invalid flags.
+
+## 3. State Machine, Three-Valued Verdict Semantics & Data Model
+- **Admit**: Healthy sessions or transient target recovery within backoff -> exit `0` / empty `LastDeliveryError`.
+- **Refuse**: Non-transient target rejection -> single attempt, record exact code; `doctor` errors (or warnings with `--strict`) -> exit `1`.
+- **Close**: Context cancellation during retry aborts immediately without blocking host shutdown.
+
+## 4. Wire / CLI / Config / Registry Contract
+- CLI: `haligward-sanctuary doctor [--home <dir>] [--execution <id>] [--active-only] [--json] [--strict] [--timeout <dur>]`.
+- JSON: `DoctorReport` (`home_dir`, `checked_at`, `sessions_total`, `active_sessions`, `healthy`, `error_count`, `warn_count`, `findings[]`, `sessions[]`).
+
+## 5. Honest Threat Model, Security & Access Control Invariants
+- Never follow directory symlinks during broken-symlink scans (prevents infinite cycles and escaping session directories).
+- Never commit `.axiloom.json`, credentials, personal paths, or external employer/client names to public repositories.
+
+## 6. Conformance Matrix, Vector Suites & Mutation/Race Gates
+- Verified via `internal/sessionhost/wakehooks_test.go` and `internal/sessionhost/doctor_test.go` under `go test -race -count=1 ./...` on `work-mac`, cross-host binary SHA-256 parity, and live `doctor` execution.
+- Maturity: `live-verified`.
+
+---
+
+### SPEC-008: Cross-UID 0660 Group Socket ACL, Kernel LOCAL_PEERCRED Verification & MaxRecords Applied-Record Compaction
+
+- **Key:** `SPEC-008` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_re7dvnd7t7n2o3fqjt5cdlymcu`)
+- **Grounded On:** `SPEC-001`
+- **Supports:** `CONF-004`, `REG-001`
+
+# SPEC-008: Cross-UID 0660 Group Socket ACL, Kernel LOCAL_PEERCRED Verification & MaxRecords Applied-Record Compaction
+
+## 1. Abstract, Scope & Non-Goals
+This specification defines two production hardening contracts for multi-UID OS-isolated agent fleets: (1) opt-in cross-UID Unix domain socket ACLs (`0660`, shared group e.g. `haligward-ipc`, `/opt/haligward/run/<execution>/host.sock`) backed by kernel `LOCAL_PEERCRED` (Darwin) / `SO_PEERCRED` (Linux) mutual authentication (`internal/localipc`); and (2) monotonic `MaxRecords` applied-record compaction (`internal/sessionhost/host.go`, `store.go`) preventing long-lived supervised sessions from exhausting their 32-record ring after 32 lifetime delivered notices.
+
+The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
+
+**Non-Goals & Out-of-Scope Boundaries:** Creating OS users, managing `haligward-ipc` group membership, and provisioning `/opt/haligward/seats/<seat>` belong to an out-of-scope seat provider (e.g., `haligward-seat`). Sanctuary enforces strictly socket permissions, kernel peer credentials, and state-journal invariants.
+
+## 2. Terminology & Numbered Rule Inventory
+- `HS-IPC-001` (`decided`): **Default Private Mode (`0600`):** Without explicit opt-in group ACL, `localipc.Listen` MUST bind mode `0600` inside a `0700` directory and accept ONLY connections where kernel `peerUID == hostUID`.
+- `HS-IPC-002` (`decided`): **Opt-In Cross-UID Group Mode (`0660`):** Setting socket mode `0660` MUST require a non-empty valid `SocketGroup` (`socket_group_required` / `unknown_socket_group:<name>`), MUST forbid world permission bits (`perm & 0o007 != 0`) on BOTH socket and parent directory (`socket_directory_not_private`), and MUST set `0770` + `chgrp` on the socket directory. Any mode other than `0600` or `0660` MUST be refused (`invalid_socket_mode`).
+- `HS-IPC-003` (`decided`): **Server-Side Kernel Peer Auth (`PeerAllowed`):** On Darwin (`SYS_GETSOCKOPT(fd, SOL_LOCAL=0, LOCAL_PEERCRED=1)` validating `Version == 0` and `0 <= GroupsN <= 16`) and Linux (`SO_PEERCRED`), a cross-UID peer MUST be admitted iff `acl.AllowGroup == true` AND (`acl.AllowedGID` is in `peerGIDs` OR NSS `UIDInGroup(peerUID, acl.AllowedGID)` succeeds); otherwise close immediately with `peer_refused`.
+- `HS-IPC-004` (`decided`): **Client-Side Anti-Confused-Deputy Verification (`VerifyClientPeer`):** Before transmitting any RPC on a cross-UID socket, the client MUST verify: target is `ModeSocket`, `perm & 0o007 == 0 && perm & 0o060 == 0o060`, parent dir `perm & 0o007 == 0`, kernel `peerUID == stat(socket).Uid` (prevents socket squatting), AND both client and peer belong to `stat(socket).Gid`; else refuse `host_peer_refused`.
+- `HS-IPC-005` (`decided`): **Socket Path Bounds:** Socket paths MUST be absolute and `<= 100` bytes (`invalid_socket_path`) to prevent silent `sun_path` truncation on macOS/Linux.
+- `HS-IPC-006` (`decided`): **`MaxRecords` Applied-Record Compaction:** `MaxRecords = 32` bounds `len(state.Records)` and keeps `state.json <= 64 KiB`. On `Enqueue`, when `len(records) >= MaxRecords` and `state.Notification == nil`, Sanctuary MUST compact ONLY leading records whose `State == "applied"` (`needDrop = len(records) - MaxRecords + 1`). If `len(records) >= MaxRecords` remains (all slots occupied by `queued`/`unknown` records, or `Notification != nil`), `Enqueue` MUST fail closed with `queue_capacity_exceeded`.
+- `HS-IPC-007` (`decided`): **Monotonic Contiguous Sequence Invariant:** Compaction MUST NOT reset or decrement `Record.Sequence` or `State.Sequence` (the runner rejects repeated sequence numbers). Remaining records MUST retain contiguous monotonically increasing sequences (`records[0].Sequence >= 1` and `records[i].Sequence == records[i-1].Sequence + 1` with `State.Sequence == records[len-1].Sequence`), verified strictly by `store.read()`.
+- `HS-IPC-008` (`decided`): **ID-Keyed In-Flight Settlement:** After releasing `h.mu` across runner I/O during `deliver()`, the host MUST re-locate the in-flight record by `record.Notice.ID` rather than a cached slice index so concurrent compaction or urgent insertion can never corrupt an adjacent record.
+
+## 3. State Machine, Verdict Semantics & Data Model
+- **Peer Verification Verdict:** `Admit` (same-UID OR verified group member + `st.Uid == peerUID`); `Refuse` (`peer_refused`, `host_peer_refused`, `invalid_peer_identity`, `socket_directory_not_private`, `socket_group_required`).
+- **Queue Compaction State:** `len < 32` -> append `Sequence++`; `len == 32 && records[0].State == "applied" && Notification == nil` -> evict leading `applied`, append `Sequence++`; `len == 32 && records[0].State != "applied"` -> refuse `queue_capacity_exceeded`.
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **CLI Flags:** `--socket <path>`, `--socket-group <group>`, `--socket-mode 0600|0660`, `--supervisor-socket <path>` (cross-UID WakeHook delivery).
+- **Refusal Codes:** `invalid_socket_path`, `invalid_socket_mode`, `socket_group_required`, `invalid_socket_group`, `unknown_socket_group:<name>`, `socket_directory_not_private`, `peer_refused`, `host_peer_refused`, `invalid_peer_identity`, `invalid_peer_socket`, `unsupported_platform`, `queue_capacity_exceeded`, `state_corrupt`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Socket Squatting / Confused Deputy:** In a group-writable `2770` directory (`/opt/haligward/run`), a rogue member of `haligward-ipc` might attempt to impersonate another seat's socket. Mitigation: `VerifyClientPeer` enforces `st.Uid == peerUID`, and per-seat subdirectories (`/opt/haligward/run/<seat>`) isolate ownership.
+- **macOS 16-Group `xucred` Truncation:** macOS `LOCAL_PEERCRED` returns at most 16 supplementary groups; `PeerAllowed` and `VerifyClientPeer` fall back to OS NSS group lookup (`UIDInGroup`) so legitimate users in >16 groups are not spuriously rejected while non-members remain hard-refused.
+- **Runner Sequence Replay Protection:** Keeping compacted sequences strictly monotonic preserves runner deduplication and crash-recovery guarantees without loosening `store.go` integrity checks.
+
+## 6. Conformance Matrix & Verification Gates
+| Rule IDs | Verification Target | Conformance Suite |
+|---|---|---|
+| `HS-IPC-001..005` | `internal/localipc/{acl,transport,identity_darwin,identity_linux}_test.go` | `CONF-004` |
+| `HS-IPC-006..008` | `internal/sessionhost/host_test.go` (`TestQueueFenceAndCapacity`, `TestAppliedRecordsCompactBeyondMaxRecords`) | `CONF-004` |
+- Gate: `go vet ./... && go test -race -count=1 ./internal/localipc/... ./internal/sessionhost/...`.
+
+---
+
+### SPEC-009: SessionHost CLI & UDS Wire Contract and Abstract RuntimeProvider Consumer Boundary
+
+- **Key:** `SPEC-009` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_4am4odoozwkr4wdtvrncxlvnze`)
+- **Grounded On:** `SPEC-001`, `SPEC-003`
+- **Supports:** `CONF-005`, `REG-001`
+
+# SPEC-009: SessionHost CLI & UDS Wire Contract and Abstract RuntimeProvider Consumer Boundary
+
+## 1. Abstract, Scope & Non-Goals
+This specification defines: (1) the closed **SessionHost CLI & UDS NDJSON Wire Contract** (`session-host/v1`) exposed by `haligward-sanctuary` so external orchestrators, profile managers, and seat tools can manage supervised sessions without Go module coupling; and (2) the abstract **out-of-scope `RuntimeProvider` Consumer Boundary** (`runtime-provider/v1`) invoked by `haligward-sanctuary` (`up`, `doctor`, `start`, and native protocol drivers) via subprocess CLI rather than importing any external runtime Go module.
+
+The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
+
+**Non-Goals & Out-of-Scope Boundaries:** Implementing harness adapters, model catalogs, or CLI flag compilation (e.g., an external `RuntimeProvider` such as `haligward-pantheon` or mock `figantheon`), profile composition (e.g., `haligward`), OS seat provisioning (e.g., `haligward-seat`), and credential proxies are strictly **out of scope**.
+
+## 2. Terminology & Numbered Rule Inventory
+- `HS-WIRE-001` (`decided`): **UDS Frame & Codec Contract:** Every control RPC over `host.sock` MUST use single-line NDJSON (`<= 65,536` B `localipc.MaxFrame`). Server inbound decoding MUST reject unknown JSON fields (`DisallowUnknownFields`); client response decoding MUST be additive-tolerant (`ReadCompat`).
+- `HS-WIRE-002` (`decided`): **Closed 26-Op UDS Surface:** The server MUST dispatch exactly 26 operations: `status`, `observe`, `enqueue`, `hold`, `release`, `stop`, `goal.set`, `goal.clear`, `goal.status`, `goal.advance`, `switch_mode`, `wait`, `attach`, `hook.add`, `hook.list`, `hook.remove`, `hook.clear`, `reminder.add`, `reminder.list`, `reminder.remove`, `reminder.clear`, `model.set`, `model.revert`, `model.status`, `freeze`, `unfreeze`. Any other `op` MUST return `unsupported_operation`.
+- `HS-WIRE-003` (`decided`): **Epoch-Guarded Mutations:** Read-only ops (`status`, `observe`, `goal.status`, `hook.list`, `reminder.list`) MAY omit epoch; all state-mutating ops MUST match `request.Execution == state.Execution && request.Epoch == state.Epoch` or fail closed with `stale_session`.
+- `HS-WIRE-004` (`decided`): **Streaming Slot Release:** Blocking streaming ops (`wait`, `attach`) MUST release their concurrency slot (cap `32` concurrent non-streaming RPCs) before entering streaming loops so control RPCs (`status`, `enqueue`, `stop`) never starve.
+- `HS-WIRE-005` (`decided`): **Closed CLI Surface (`haligward-sanctuary`):** The CLI MUST expose `start`, `serve`, `up`, `list`, `doctor`, `guide`, `status`, `inspect`, `features`, `wait`, `observe`, `enqueue`/`send`, `stop`, `request`, `rules`, `goal`, `hooks`, `reminders`, `model`, `freeze`, `unfreeze`, `switch-mode`, and `attach`, supporting `--json` structured stdout where applicable.
+- `HS-WIRE-006` (`decided`): **Abstract `RuntimeProvider` Subprocess Boundary:** `haligward-sanctuary` MUST NOT import any external runtime-adapter Go module in `go.mod`. Whenever `up`, `doctor`, or a protocol-driven session requires launch compilation, capability-drift inspection, or a native session driver, Sanctuary MUST resolve the configured `runtime_provider` executable (env `HALIGWARD_RUNTIME_PROVIDER` > machine config `providers.runtime_provider` > PATH `haligward-pantheon`) and invoke the closed `runtime-provider/v1` CLI wire contract (`launch-compile`, `drift`, `driver`).
+- `HS-WIRE-007` (`decided`): **Local Schema Ownership for `launch.json` / `runtime.json`:** `haligward-sanctuary` MUST parse and validate `launch-spec/v1` (`launch.json`) and `seat-runtime/v1` (`runtime.json`) via its own closed local schema codec (`DisallowUnknownFields`) and delegate harness-specific flag compilation to the configured `runtime_provider`.
+- `HS-WIRE-008` (`decided`): **Builtin Fixture Adapter Independence:** The deterministic `json-fixture` notice/protocol adapter used for self-tests and headless fixture supervision MUST remain self-contained inside `haligward-sanctuary` with zero external runtime module dependencies.
+- `HS-WIRE-009` (`decided`): **Provider Fail-Closed & Drop-In Replaceability:** If the configured `runtime_provider` binary is missing, exits non-zero, or emits malformed JSON, `up`/`doctor`/`start` MUST fail closed with a structured provider error (`runtime_provider_unavailable` / `runtime_provider_failed`). Any compliant mock binary (e.g., `figantheon`) MUST work identically as a drop-in replacement.
+
+## 3. State Machine, Verdict Semantics & Data Model
+- **RPC Lifecycle:** `Accept -> PeerAllowed -> ReadLine(<=64KiB) -> EpochCheck -> Dispatch -> WriteResponseLine -> Close` (or upgrade to `wait`/`attach` stream).
+- **RuntimeProvider Subprocess Lifecycle:** `ResolveProviderBinary -> Exec(argv, stdin JSON, timeout) -> DecodeEnvelope("runtime-provider/v1") -> ApplyResult | FailClosed`.
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **Provider Resolution Order:** `--runtime-provider` flag > `HALIGWARD_RUNTIME_PROVIDER` env > machine config `providers.runtime_provider` > default `"haligward-pantheon"`.
+- **Refusal Codes:** `unsupported_operation`, `stale_session`, `frame_too_large`, `invalid_frame`, `peer_refused`, `host_unavailable`, `wait_capacity_exceeded`, `attach_use_tmux`, `runtime_provider_unavailable`, `runtime_provider_failed`, `runtime_provider_invalid_response`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Zero Compile-Time Lock-In:** Decoupling `haligward-sanctuary` from external runtime Go modules eliminates transitive dependency bloat and prevents harness-specific credentials/logic from entering the session-host TCB.
+- **No Shell Interpolation:** Invoking `providers.runtime_provider` MUST use `exec.CommandContext(ctx, binary, args...)` with explicit argv and bounded timeouts, never `sh -c`.
+- **Bounded Subprocess Output:** Responses from external `runtime_provider` invocations MUST be bounded (`<= 256 KiB` per frame/response) to prevent memory exhaustion.
+
+## 6. Conformance Matrix & Verification Gates
+| Rule IDs | Verification Target | Conformance Suite |
+|---|---|---|
+| `HS-WIRE-001..005` | `internal/sessionhost/{server,delivery_conformance,interactive_backend_conformance}_test.go` | `CONF-005` |
+| `HS-WIRE-006..009` | `internal/sessionhost/{up,doctor,runtime_provider}_test.go` (incl. `figantheon` mock provider replaceability test) | `CONF-005` |
+- Gate: `go vet ./... && go test -race -count=1 ./...` with ZERO `haligward-pantheon` entry in `go.mod`.
+
+---
+
+## 5. SSOT Registries & Schemas
+
+### REG-001: Haligward Sanctuary Closed FSM, UDS Operation & Refusal Code Registry
+
+- **Key:** `REG-001` · **Type:** `registry` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_pe3it4k5ptqvpge5w4era4r7cq`)
+- **Grounded On:** `SPEC-001`, `SPEC-003`, `SPEC-004`, `SPEC-008`, `SPEC-009`
+
+# REG-001: Haligward Sanctuary Closed FSM, UDS Operation & Refusal Code Registry
+
+## 1. Abstract & Registry Governance
+This closed registry is the authoritative SSOT for all FSM enums, wire bounds, UDS operations, and deterministic refusal codes in Haligward Sanctuary (`SPEC-001`, `SPEC-003`..`SPEC-009`). Implementations MUST fail closed on unlisted values.
+
+## 2. Closed Enums & Bounds
+- **Protocol Bounds:** `localipc.MaxFrame = 65536` B, `RunnerUnreadRing = 69633` B, `MaxNoticePayload = 32768` B, `MaxRecords = 32`, `MaxSocketPathBytes = 100`, `MaxConcurrentRPC = 32`, `ScrollbackLines = 100..500000` (default `50000`), `NativeRing = 64 KiB..16 MiB`, `DebugTail = 8 MiB / 15m`, `DebugJournal = 4 MiB`, `WriterLease = 60s`.
+- **`InputState`:** `idle`, `busy`, `draft`, `approval`, `unknown`, `security_stop`.
+- **`Fence`:** `open`, `held`, `unknown`.
+- **`Record.State`:** `queued`, `unknown`, `applied`.
+- **`Mode` / `InteractiveBackend`:** `headless` | `interactive`; `native` (default) | `tmux`.
+- **`AccessMode`:** `locked` (1) < `local` (2) < `remote` (3).
+- **`Goal.State` / `GoalStep.State`:** `inactive`, `active`, `satisfied`, `completed`, `exhausted`; `pending`, `active`, `satisfied`.
+- **`WakeEvent`:** `quiescent`, `goal_step`, `goal_completed`, `goal_stalled`, `unstuck`, `intervention_needed` (alias `supervisor_required`). Default supervisor set: `["intervention_needed", "goal_stalled", "goal_completed"]`.
+- **26 Closed UDS `Request.Op` Values:** `status`, `observe`, `enqueue`, `hold`, `release`, `stop`, `goal.set`, `goal.clear`, `goal.status`, `goal.advance`, `switch_mode`, `wait`, `attach`, `hook.add`, `hook.list`, `hook.remove`, `hook.clear`, `reminder.add`, `reminder.list`, `reminder.remove`, `reminder.clear`, `model.set`, `model.revert`, `model.status`, `freeze`, `unfreeze`.
+
+## 3. Closed Refusal Code Families
+- **IPC & Peer Auth:** `frame_too_large`, `invalid_frame`, `invalid_socket_path`, `invalid_socket_mode`, `socket_group_required`, `invalid_socket_group`, `unknown_socket_group:<name>`, `socket_directory_not_private`, `peer_refused`, `host_peer_refused`, `invalid_peer_identity`, `invalid_peer_socket`, `unsupported_platform`.
+- **Store & Host:** `invalid_state_directory`, `state_directory_not_private`, `state_lock_unavailable`, `invalid_state_lock`, `host_already_active`, `state_update_unknown`, `state_missing`, `state_unreadable`, `state_not_private`, `state_corrupt`, `state_capacity_exceeded`, `state_write_failed`, `state_sync_unknown`, `stale_session`, `unsupported_operation`, `queue_capacity_exceeded`, `request_conflict`, `reconciliation_required`, `session_stopped`, `security_stopped`, `locked_access_immutable`, `access_locked`, `access_exceeds_global_ceiling`.
+- **Debug-Attach:** `V00..V08` (`session_generation_stale`..`attach_in_use`) and `V09..V23` (`input_writer_required`..`input_right_required`).
+- **External `RuntimeProvider` Consumer:** `runtime_provider_unavailable`, `runtime_provider_failed`, `runtime_provider_invalid_response`.
+
+---
+
+## 7. Executable Conformance Suites
+
+### CONF-001: SPEC-005 Two-Tier Delivery, Preemption, Large-Payload Framing & WakeHook Conformance Suite
+
+- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r3` (`rev_igayzdm2j25h6nzzfwxz5h5v7m`)
+- **Grounded On:** `SPEC-005`
+
+Executable Conformance Vector Suite for SPEC-005 (Two-Tier Interactive Notice Delivery, Urgent Preemption, Large-Payload Framing, and Quiescence/WakeHooks).
+
+Vector Matrix (internal/sessionhost/delivery_conformance_test.go, internal/runner/runner_test.go, internal/sessionhost/wakehooks_test.go):
+- V1 (AS-DELIV-001/002 Positive): Live `wait` subscriber receives queued & newly enqueued notices over `host.sock`, ACKs with `delivery_id`, atomically dequeues items, invokes tmux 0 times.
+- V2 (AS-DELIV-002 Negative): `wait` subscriber disconnects before sending `WaitAck` -> items remain in `PendingInteractive`, subscriber count drops to 0, Tier 2 fallback flushes cleanly.
+- V3 (AS-DELIV-001/002 Boundary): `wait` timeout returns deterministic `timeout` code without mutating queue; >=1 concurrent `wait` connections do not starve `status`/`enqueue` RPCs.
+- V4 (AS-DELIV-003/004 Positive/Negative): Tier 2 Empty-Input Draft Guard defers on `>`, `❯`, `›` user text, multiline text, generating spinners, modal dialogs; flushes via `PasteMessage` (`tmux load-buffer -b sanctuary-<id> -` + `tmux paste-buffer -d -p`) when empty, never char-by-char `send-keys -l`.
+- V5 (AS-DELIV-005 Positive): `--urgent` places item ahead of queued normal backlog in both `PendingInteractive` and headless `Records` while preserving monotonic `Sequence` (`1..N`) and runner sequential write invariant; wakes live `wait` subscriber immediately.
+- V6 (AS-DELIV-005 Positive/Negative): `--interrupt` preempts runaway headless descendant processes via bounded signal escalation without killing runner loop PID, delivers urgent notice cleanly, emits `Escape` on bare interactive TUI, and refuses under `AccessLocked` / defers under `Frozen`.
+- V7 (AS-DELIV-006 Positive/Boundary): 16 KiB-24 KiB single-line JSON notice writes cleanly through runner (`MaxWrite = 32768`), applies with `fence: open`, and reconciles across >4 KiB chunks.
+- V8 (AS-DELIV-007 Positive/Negative): `StepGoal` suppresses `WakeEventQuiescent` during `waiting_grace_period`, fires once per step after grace elapses (including when background tasks drop to 0), and distinguishes repeatable vs one-shot `intervention_needed` WakeHooks.
+
+---
+
+### CONF-002: SPEC-006 InteractiveBackend, Native PTY Multiplexer, Streaming Attach & Feature Toggle Conformance Suite
+
+- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r4` (`rev_57fjs4rxzum574kbjgteekj3sq`)
+- **Grounded On:** `SPEC-006`
+
+Executable Conformance Vector Suite for SPEC-006 (InteractiveBackend Abstraction, Native PTY Multiplexer, Streaming Attach/Resize/Detach, and interactive_backend Feature Toggle).
+
+Vector Matrix (internal/sessionhost/interactive_backend_conformance_test.go):
+- V1 (AS-IBACK-001 Positive/Negative): Feature toggle `interactive_backend` persistence in config.json, resolution precedence (CLI flag > persisted state > global config > default "tmux"), and fail-closed `unsupported_interactive_backend` on invalid values.
+- V2 (AS-IBACK-002/003 Positive): `TmuxBackend` wraps `TmuxDriver` cleanly with zero regression on Tier 2 atomic paste and Empty-Input Draft Guard.
+- V3 (AS-IBACK-004 Positive): `NativeBackend` spawns child on real OS PTY master fd (`setsid`, zero tmux), updates bounded raw replay buffer + ANSI/VT virtual screen (`vtScreen`) stripping SGR/CSI/OSC escapes for clean `CaptureScreen()`, survives client disconnect, and stops cleanly.
+- V4 (AS-IBACK-006 Positive/Negative): On `native` backend, Tier 1 `haligward-sanctuary wait` takes strict priority (0 PTY master writes while waiter connected); on Tier 2 fallback, Empty-Input Draft Guard defers when prompt holds unsent draft text, and writes atomic bracketed paste (`\x1b[200~...\x1b[201~` + `\r`) when empty.
+- V5 (AS-IBACK-005 Positive/Negative): Streaming `attach` over both `host.sock` (PeerUID) and remote TLS 1.3 (Ed25519): bidirectional input/output, `SIGWINCH` `Resize` updating PTY `TIOCGWINSZ`, detach filter (`Ctrl-] d` + doubled prefix literal), re-attach replay restoration without terminal corruption, and `AccessLocked` / `ExternalAttach=false` refusal (`access_locked`).
+- V6 (AS-IBACK-005 Positive): `MakeRaw` + `RestoreTerm` termios round-trip restoration verified against a real PTY fd.
+
+---
+
+### CONF-003: Host-Runner Core, Debug-Attach, Supervision, Unstuck & WakeHook Conformance Suite (SPEC-001, SPEC-003, SPEC-004)
+
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r2` (`rev_hohosraeexjlmgzq4hk62flna4`)
+- **Grounded On:** `SPEC-001`, `SPEC-003`, `SPEC-004`
+
+# CONF-003: Host-Runner Core, Debug-Attach, Supervision, Unstuck & WakeHook Conformance Suite (SPEC-001, SPEC-003, SPEC-004)
+
+- **Governing SPECs:** `SPEC-001`, `SPEC-003`, `SPEC-004`, `REG-001`
+- **Vector Paths (`props.vector_path`):** `internal/runner/runner_test.go,internal/goal/goal_test.go,internal/unstuck/unstuck_test.go,internal/sessionhost/host_test.go,internal/sessionhost/crash_test.go,internal/sessionhost/debug_attach_test.go,internal/sessionhost/reminders_test.go,internal/sessionhost/wakehooks_test.go,internal/sessionhost/freeze_test.go`
+- **Runner Tool (`props.runner_tool`):** `TOOL-003` (`go test -race -count=1 ./internal/runner/... ./internal/goal/... ./internal/unstuck/... ./internal/sessionhost/...`)
+
+## Positive & Negative Test Vectors
+1. **Crash Durability & Survivor Continuity:** Verify `state.pending` fail-closed (`state_update_unknown`), epoch increment on host reopen, 69,633B unread ring custody, and `child_birth` identity validation.
+2. **Debug-Attach V00–V23:** Verify 256-bit capability grants, `60s` writer lease enforcement, 4 MiB journal bounds, and all V00–V23 refusal envelopes.
+3. **GoalChain, Unstuck & WakeHooks:** Verify True Quiescence (`GraceMs`), self-goal token in `locked` mode, latest-wins reminder coalescing, 8 built-in modal/refusal rules, `DefaultSupervisorWakeEvents` excluding `quiescent`, and freeze/unfreeze restoration.
+
+---
+
+### CONF-004: Cross-UID 0660 Socket ACL, LOCAL_PEERCRED & MaxRecords Compaction Conformance Suite (SPEC-008)
+
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r2` (`rev_umdhbqwjn6uwrbh65s2pugp3xa`)
+- **Grounded On:** `SPEC-008`
+
+# CONF-004: Cross-UID 0660 Socket ACL, LOCAL_PEERCRED & MaxRecords Compaction Conformance Suite (SPEC-008)
+
+- **Governing SPEC:** `SPEC-008` (`HS-IPC-001..008`), `REG-001`
+- **Vector Paths (`props.vector_path`):** `internal/localipc/acl_test.go,internal/localipc/identity_darwin_test.go,internal/localipc/identity_linux_test.go,internal/sessionhost/host_test.go`
+- **Runner Tool (`props.runner_tool`):** `TOOL-003` (`go test -race -count=1 ./internal/localipc/... ./internal/sessionhost/...`)
+
+## Positive & Negative Test Vectors
+1. **0660 ACL & Kernel Peer Auth:** Verify `socket_group_required` when 0660 lacks group, world-bit rejection (`socket_directory_not_private`), same-UID + group-member admission, non-member refusal (`peer_refused`), and client `st.Uid == peerUID` anti-squatting (`host_peer_refused`).
+2. **`MaxRecords` Compaction:** Verify 32 queued notices refuse #33 with `queue_capacity_exceeded` (`TestQueueFenceAndCapacity`), while 42 lifetime applied notices compact cleanly with contiguous monotonic sequences (`11..42`) and reload cleanly across restart (`TestAppliedRecordsCompactBeyondMaxRecords`).
+
+---
+
+### CONF-005: SessionHost CLI/UDS Wire Contract & Abstract RuntimeProvider Replaceability Suite (SPEC-009)
+
+- **Key:** `CONF-005` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_coqj3f42gcema25zddnuuiijau`)
+- **Grounded On:** `SPEC-009`
+
+# CONF-005: SessionHost CLI/UDS Wire Contract & Abstract RuntimeProvider Replaceability Suite (SPEC-009)
+
+- **Governing SPEC:** `SPEC-009` (`HS-WIRE-001..009`), `REG-001`
+- **Vector Paths (`props.vector_path`):** `internal/sessionhost/server_test.go,internal/sessionhost/up_test.go,internal/sessionhost/doctor_test.go,internal/sessionhost/runtime_provider_test.go`
+- **Runner Tool (`props.runner_tool`):** `TOOL-002` (`go test -race -count=1 ./internal/sessionhost/... ./internal/sanctuarycli/...`)
+
+## Positive & Negative Test Vectors
+1. **26-Op UDS Wire Contract:** Verify strict `DisallowUnknownFields`, 64 KiB frame bound, epoch guard (`stale_session`), `unsupported_operation`, and non-starving `wait`/`attach` slot release.
+2. **Zero Go-Module Coupling & Mock Provider (`figantheon`):** Verify `up`, `doctor`, and protocol driver invocation work identically against mock `figantheon` binary implementing `runtime-provider/v1` and fail closed (`runtime_provider_unavailable`/`runtime_provider_failed`) when missing or malformed.
+
+---
+
