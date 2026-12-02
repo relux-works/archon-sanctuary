@@ -692,16 +692,35 @@ func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
 	if h.state.SecurityStopped {
 		return Record{}, errors.New("security_stopped")
 	}
-	if len(h.state.Records) >= MaxRecords {
-		return Record{}, errors.New("queue_capacity_exceeded")
-	}
 	next := h.state
 	records := slices.Clone(next.Records)
+	if len(records) >= MaxRecords {
+		// Compact oldest already-applied records so long-lived sessions never hit
+		// queue_capacity_exceeded once 32 lifetime notices have been applied, while
+		// still capping active/queued/unknown records strictly at MaxRecords (and
+		// leaving work-reference Notification journals untouched since they index
+		// attempts by immutable sequence).
+		if next.Notification == nil {
+			// Compact ONLY leading already-applied records so remaining sequences
+			// stay strictly contiguous and monotonic (runner rejects repeated sequences!).
+			dropCount := 0
+			needDrop := len(records) - MaxRecords + 1
+			for dropCount < needDrop && dropCount < len(records) && records[dropCount].State == "applied" {
+				dropCount++
+			}
+			if dropCount > 0 {
+				records = slices.Clone(records[dropCount:])
+			}
+		}
+		if len(records) >= MaxRecords {
+			return Record{}, errors.New("queue_capacity_exceeded")
+		}
+	}
 	var record Record
 	if notice.Urgent {
 		// Insert urgent notices ahead of queued normal notices (preserving FIFO
 		// among urgent items) while keeping applied/unknown sequences immutable
-		// and renumbering only never-issued queued records so Sequence stays 1..N.
+		// and renumbering only never-issued queued records monotonically.
 		insertIdx := len(records)
 		for i, r := range records {
 			if r.State == "queued" && !r.Notice.Urgent {
@@ -709,12 +728,20 @@ func (h *Host) enqueueNotice(notice Notice, internal bool) (Record, error) {
 				break
 			}
 		}
-		record = Record{Notice: notice, Digest: digest, Sequence: uint64(insertIdx + 1), State: "queued"}
+		var baseSeq uint64
+		if insertIdx > 0 {
+			baseSeq = records[insertIdx-1].Sequence
+		} else if len(records) > 0 && records[0].Sequence > 0 {
+			baseSeq = records[0].Sequence - 1
+		} else {
+			baseSeq = next.Sequence
+		}
+		record = Record{Notice: notice, Digest: digest, Sequence: baseSeq + 1, State: "queued"}
 		records = slices.Insert(records, insertIdx, record)
 		for i := insertIdx; i < len(records); i++ {
-			records[i].Sequence = uint64(i + 1)
+			records[i].Sequence = baseSeq + uint64(i-insertIdx+1)
 		}
-		next.Sequence = uint64(len(records))
+		next.Sequence = records[len(records)-1].Sequence
 		next.Records = records
 	} else {
 		next.Sequence++
@@ -916,10 +943,20 @@ func (h *Host) deliverNext() bool {
 	}
 	next = h.state
 	next.Records = slices.Clone(next.Records)
+	targetIdx := -1
+	for i := range next.Records {
+		if next.Records[i].Notice.ID == record.Notice.ID {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return false
+	}
 	if applied {
-		next.Records[index].State = "applied"
+		next.Records[targetIdx].State = "applied"
 	} else if h.state.Frozen {
-		next.Records[index].State = "queued"
+		next.Records[targetIdx].State = "queued"
 		next.Fence = "held"
 	} else {
 		next.Fence = "unknown"

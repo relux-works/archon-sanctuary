@@ -183,6 +183,50 @@ func TestQueueFenceAndCapacity(t *testing.T) {
 	}
 }
 
+// Applied records compact cleanly when a long-lived session exceeds MaxRecords
+// lifetime notices, while still enforcing MaxRecords on queued/pending records
+// and preserving reloadable store.go state invariants.
+func TestAppliedRecordsCompactBeyondMaxRecords(t *testing.T) {
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	host := openHost(t, cfg)
+	total := sessionhost.MaxRecords + 10
+	for i := range total {
+		id := fmt.Sprintf("life-%d", i)
+		if _, err := host.Enqueue(sessionhost.Notice{ID: id, Reference: "fixture/reference"}); err != nil {
+			t.Fatalf("enqueue %s failed: %v", id, err)
+		}
+		await(t, host, id, "applied")
+	}
+	snap := host.Snapshot()
+	if len(snap.Records) != sessionhost.MaxRecords {
+		t.Fatalf("expected compacted len=%d, got %d", sessionhost.MaxRecords, len(snap.Records))
+	}
+	if snap.Records[len(snap.Records)-1].Notice.ID != fmt.Sprintf("life-%d", total-1) {
+		t.Fatalf("unexpected latest record: %+v", snap.Records[len(snap.Records)-1])
+	}
+	if snap.Sequence != uint64(total) {
+		t.Fatalf("expected monotonic Sequence=%d, got %d", total, snap.Sequence)
+	}
+	wantStart := uint64(total - sessionhost.MaxRecords + 1)
+	for i, r := range snap.Records {
+		wantSeq := wantStart + uint64(i)
+		if r.Sequence != wantSeq {
+			t.Fatalf("record[%d].Sequence = %d, want %d", i, r.Sequence, wantSeq)
+		}
+	}
+	if got := inspectRunner(t, cfg); got.Writes != total {
+		t.Fatalf("expected %d total writes, got %d", total, got.Writes)
+	}
+	// Verify compacted state reloads cleanly from disk across host restart!
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := openHost(t, cfg)
+	if rs := reloaded.Snapshot(); rs.Sequence != uint64(total) || len(rs.Records) != sessionhost.MaxRecords {
+		t.Fatalf("reloaded compacted state mismatch: seq=%d len=%d", rs.Sequence, len(rs.Records))
+	}
+}
+
 // An accepted write with no acknowledgement remains unknown across restart;
 // neither an exact retry nor fence release can replay it or reopen delivery.
 func TestLostAcknowledgementRemainsUnknown(t *testing.T) {

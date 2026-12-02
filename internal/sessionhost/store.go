@@ -91,8 +91,9 @@ func (s *store) read() (State, bool, error) {
 	}
 	seen := make(map[string]bool)
 	var maxSequence uint64
-	for _, record := range state.Records {
-		if !validNotice(record.Notice) || seen[record.Notice.ID] || record.Sequence != maxSequence+1 ||
+	for i, record := range state.Records {
+		seqOK := (i == 0 && record.Sequence >= 1) || (i > 0 && record.Sequence == maxSequence+1)
+		if !validNotice(record.Notice) || seen[record.Notice.ID] || !seqOK ||
 			(record.State != "queued" && record.State != "unknown" && record.State != "applied") || record.Digest != digestNoticeMode(record.Notice, state.Selection, state.NoticeMode) {
 			return State{}, false, errors.New("state_corrupt")
 		}
