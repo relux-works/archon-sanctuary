@@ -56,10 +56,10 @@ haligward-sanctuary rules list | add | test
 
 - **Sanctuary-First Worker Rule**: Always launch Claude/Codex padawan workers through `haligward-sanctuary start` unless the founder explicitly requests a bare run. Never spawn raw unsupervised `claude -p` or `codex exec` background shell tasks when delegating worker slices.
 - **Default-On `auto_supervisor_hook` Feature Toggle**:
-  - When a Tech Lead spawns a child worker via `haligward-sanctuary start`, `haligward-sanctuary` automatically inherits the caller's `HALIGWARD_SESSION_EXECUTION` (`--supervisor <lead-id>`, `--auto-supervisor-hook=true`) and registers a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,unstuck,goal_stalled,goal_completed,quiescent`.
+  - When a Tech Lead spawns a child worker via `haligward-sanctuary start`, `haligward-sanctuary` automatically inherits the caller's `HALIGWARD_SESSION_EXECUTION` (`--supervisor <lead-id>`, `--auto-supervisor-hook=true`) and registers a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,goal_stalled,goal_completed` (`quiescent` is excluded by default to avoid routine reminder false wakeups).
 - **Repeatable (`--repeatable`, default) vs. One-Shot (`--once`) Hooks**:
-  - Repeatable hooks (`--repeatable`, `Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (such as a policy/safety refusal reframe), `unstuck`, `goal_stalled`, or `quiescent`.
-  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove.
+  - Repeatable hooks (`--repeatable`, `Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (such as a policy/safety refusal reframe), `goal_stalled`, or `goal_completed`.
+  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove (pass explicit `--on quiescent` or `--once --on quiescent` for quiescence watches).
 
 ## 5. Commands
 

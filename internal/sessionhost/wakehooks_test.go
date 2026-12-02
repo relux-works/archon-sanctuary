@@ -695,3 +695,94 @@ func TestWakeHookRetryAbortsImmediatelyOnShutdown(t *testing.T) {
 		t.Fatalf("FireWakeHooks blocked shutdown for %v (want <500ms)", elapsed)
 	}
 }
+
+func TestDefaultAutoSupervisorHookExcludesQuiescentWhileExplicitWorks(t *testing.T) {
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	h := openHost(t, cfg)
+	ctx := context.Background()
+
+	// 1. Default standing repeatable auto_supervisor_hook MUST NOT include quiescent.
+	autoHook, created := h.EnsureAutoSupervisorHook("cto-sup")
+	if !created || autoHook.Once {
+		t.Fatalf("expected created repeatable auto supervisor hook, got created=%v hook=%+v", created, autoHook)
+	}
+	wantEvents := []string{
+		sessionhost.WakeEventInterventionNeeded,
+		sessionhost.WakeEventGoalStalled,
+		sessionhost.WakeEventGoalCompleted,
+	}
+	if len(autoHook.Events) != len(wantEvents) {
+		t.Fatalf("autoHook.Events = %v, want %v", autoHook.Events, wantEvents)
+	}
+	for i, ev := range wantEvents {
+		if autoHook.Events[i] != ev {
+			t.Fatalf("autoHook.Events[%d] = %q, want %q (all=%v)", i, autoHook.Events[i], ev, autoHook.Events)
+		}
+	}
+
+	// Replace target with local marker command using exact DefaultSupervisorWakeEvents()
+	// so we can assert firing behavior directly without needing a peer socket.
+	standingLog := filepath.Join(t.TempDir(), "standing.log")
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:      "standing-sup",
+		Events:  sessionhost.DefaultSupervisorWakeEvents(),
+		Command: "printf '%s\n' \"$HALIGWARD_WAKE_EVENT\" >> " + standingLog,
+		Once:    false,
+	}); err != nil {
+		t.Fatalf("AddWakeHook standing: %v", err)
+	}
+
+	// Register an explicit one-shot --once --on quiescent watch AND an explicit repeatable --on quiescent hook.
+	onceLog := filepath.Join(t.TempDir(), "once-q.log")
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:      "once-quiescent",
+		Events:  []string{sessionhost.WakeEventQuiescent},
+		Command: "printf '%s\n' \"$HALIGWARD_WAKE_EVENT\" >> " + onceLog,
+		Once:    true,
+	}); err != nil {
+		t.Fatalf("AddWakeHook once-quiescent: %v", err)
+	}
+	repLog := filepath.Join(t.TempDir(), "rep-q.log")
+	if _, err := h.AddWakeHook(sessionhost.WakeHook{
+		ID:      "rep-quiescent",
+		Events:  []string{sessionhost.WakeEventQuiescent},
+		Command: "printf '%s\n' \"$HALIGWARD_WAKE_EVENT\" >> " + repLog,
+		Once:    false,
+	}); err != nil {
+		t.Fatalf("AddWakeHook rep-quiescent: %v", err)
+	}
+
+	// Firing quiescent twice MUST NOT wake standing-sup, MUST wake once-quiescent once (and remove it),
+	// and MUST wake explicit rep-quiescent twice.
+	h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "q-1", "routine reminder idle")
+	h.FireWakeHooks(ctx, sessionhost.WakeEventQuiescent, "q-2", "second routine reminder idle")
+
+	if _, err := os.Stat(standingLog); !os.IsNotExist(err) {
+		raw, _ := os.ReadFile(standingLog)
+		t.Fatalf("standing default hook must NOT fire on quiescent, got log=%q", string(raw))
+	}
+	if raw, err := os.ReadFile(onceLog); err != nil || strings.Count(string(raw), "quiescent\n") != 1 {
+		t.Fatalf("explicit --once --on quiescent expected 1 firing, got %q err=%v", string(raw), err)
+	}
+	if raw, err := os.ReadFile(repLog); err != nil || strings.Count(string(raw), "quiescent\n") != 2 {
+		t.Fatalf("explicit repeatable --on quiescent expected 2 firings, got %q err=%v", string(raw), err)
+	}
+	for _, wh := range h.ListWakeHooks() {
+		if wh.ID == "once-quiescent" {
+			t.Fatalf("one-shot quiescent hook should have been removed after firing")
+		}
+	}
+
+	// Standing default hook MUST still fire on intervention_needed, goal_stalled, and goal_completed.
+	h.FireWakeHooks(ctx, sessionhost.WakeEventInterventionNeeded, "int-1", "needs help")
+	h.FireWakeHooks(ctx, sessionhost.WakeEventGoalStalled, "stall-1", "stalled")
+	h.FireWakeHooks(ctx, sessionhost.WakeEventGoalCompleted, "done-1", "completed")
+	rawStanding, err := os.ReadFile(standingLog)
+	if err != nil {
+		t.Fatalf("reading standingLog: %v", err)
+	}
+	wantStanding := "intervention_needed\ngoal_stalled\ngoal_completed\n"
+	if string(rawStanding) != wantStanding {
+		t.Fatalf("standing hook log = %q, want %q", string(rawStanding), wantStanding)
+	}
+}

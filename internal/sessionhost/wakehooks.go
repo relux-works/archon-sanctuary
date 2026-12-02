@@ -222,6 +222,15 @@ const (
 	WakeEventInterventionNeeded = "intervention_needed"
 )
 
+// DefaultSupervisorWakeEvents returns the default event set for standing
+// repeatable supervisor WakeHooks and auto_supervisor_hook. Quiescent is
+// intentionally excluded by default to avoid routine reminder false wakeups;
+// callers wanting quiescence watches pass explicit --on quiescent (or
+// --once --on quiescent).
+func DefaultSupervisorWakeEvents() []string {
+	return []string{WakeEventInterventionNeeded, WakeEventGoalStalled, WakeEventGoalCompleted}
+}
+
 // WakeHook defines a local supervisor wake subscription evaluated on the same
 // quiescence criteria as GoalChain progression (no HTTP webhooks required).
 type WakeHook struct {
@@ -296,10 +305,9 @@ func (h *Host) EnsureAutoSupervisorHook(parentExec string) (WakeHook, bool) {
 	}
 	wh, err := h.AddWakeHook(WakeHook{
 		ID:              hookID,
-		Events:          []string{WakeEventInterventionNeeded, WakeEventUnstuck, WakeEventGoalStalled, WakeEventGoalCompleted, WakeEventQuiescent},
+		Events:          DefaultSupervisorWakeEvents(),
 		TargetExecution: parentExec,
 		Once:            false,
-		LastTriggerKey:  "quiescent-seq-0",
 	})
 	if err != nil {
 		return WakeHook{}, false

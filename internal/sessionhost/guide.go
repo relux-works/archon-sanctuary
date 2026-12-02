@@ -146,12 +146,12 @@ func RenderGuide(st State) string {
 		b.WriteString("## Supervisor WakeHooks & Policy-Refusal Escalation (`ENABLED`)\n\n")
 		b.WriteString("- **Sanctuary-First Worker Launching**: Launch all Claude/Codex padawan workers through `haligward-sanctuary start` by default unless the operator explicitly requests a bare run.\n")
 		if feat.AutoSupervisorHook {
-			b.WriteString("- **Auto-Attached Repeatable Supervisor Hook (`auto_supervisor_hook: ENABLED`)**: When you spawn a child worker from inside a supervised lead session (`HALIGWARD_SESSION_EXECUTION` set (or the compat `ARCHON_SESSION_EXECUTION` / `CURATOR_SESSION_EXECUTION`), or `--supervisor <lead>`), `haligward-sanctuary start` automatically attaches a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,unstuck,goal_stalled,goal_completed,quiescent`.\n")
+			b.WriteString("- **Auto-Attached Repeatable Supervisor Hook (`auto_supervisor_hook: ENABLED`)**: When you spawn a child worker from inside a supervised lead session (`HALIGWARD_SESSION_EXECUTION` set (or the compat `ARCHON_SESSION_EXECUTION` / `CURATOR_SESSION_EXECUTION`), or `--supervisor <lead>`), `haligward-sanctuary start` automatically attaches a **repeatable (`Once: false`)** supervisor `WakeHook` (`sup-<lead>-<worker>`) on `intervention_needed,goal_stalled,goal_completed` (`quiescent` is excluded by default to avoid routine reminder false wakeups).\n")
 		}
 		b.WriteString("- **Repeatable (`--repeatable`, default) vs. One-Shot (`--once`)**:\n")
-		b.WriteString("  - Repeatable hooks (`Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (e.g. policy/safety refusal reframe), `unstuck`, `goal_stalled`, or `quiescent` without being removed.\n")
-		b.WriteString("  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove.\n")
-		b.WriteString("  - Manual subscription: `haligward-sanctuary hooks subscribe-supervisor --execution <worker> --notify-execution " + execID + " [--repeatable|--once]`\n\n")
+		b.WriteString("  - Repeatable hooks (`Once: false`, default) fire on **every** distinct occurrence of `intervention_needed` (e.g. policy/safety refusal reframe), `goal_stalled`, or `goal_completed` without being removed.\n")
+		b.WriteString("  - One-shot hooks (`--once`, `Once: true`) fire once and auto-remove (use `--once --on quiescent` for one-shot quiescence watches).\n")
+		b.WriteString("  - Manual subscription: `haligward-sanctuary hooks subscribe-supervisor --execution <worker> --notify-execution " + execID + " [--repeatable|--once] [--on <events>]`\n\n")
 	}
 
 	if feat.ModelSwitch {

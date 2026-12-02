@@ -406,6 +406,20 @@ func goalCmd(args []string) {
 	}
 }
 
+func defaultHookEventsCSV() string {
+	return strings.Join(sessionhost.DefaultSupervisorWakeEvents(), ",")
+}
+
+func parseHookEventsCSV(eventsCSV string) []string {
+	var evs []string
+	for _, p := range strings.Split(eventsCSV, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			evs = append(evs, p)
+		}
+	}
+	return evs
+}
+
 func hooksCmd(args []string) {
 	if len(args) == 0 {
 		fail("usage: hooks add|subscribe-supervisor|list|remove|clear [flags]", 2)
@@ -421,12 +435,9 @@ func hooksCmd(args []string) {
 	flags.StringVar(&socket, "socket", "", "absolute host socket")
 	flags.DurationVar(&timeout, "timeout", 5*time.Second, "request deadline")
 	if sub == "add" || sub == "subscribe-supervisor" {
-		defaultEvents := "quiescent,goal_completed,goal_stalled,intervention_needed"
-		if sub == "subscribe-supervisor" {
-			defaultEvents = "intervention_needed,unstuck,goal_stalled,goal_completed,quiescent"
-		}
+		defaultEvents := defaultHookEventsCSV()
 		flags.StringVar(&id, "id", "", "wake hook ID")
-		flags.StringVar(&eventsCSV, "on", defaultEvents, "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck,intervention_needed")
+		flags.StringVar(&eventsCSV, "on", defaultEvents, "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck,intervention_needed (defaults to intervention_needed,goal_stalled,goal_completed; pass --on quiescent or --once --on quiescent for quiescence watches)")
 		flags.StringVar(&targetExec, "notify-execution", "", "supervisor session execution ID to wake")
 		flags.StringVar(&tmuxSess, "tmux", "", "supervisor tmux session to notify")
 		flags.StringVar(&cmdStr, "command", "", "local shell command to run on wake")
@@ -463,12 +474,7 @@ func hooksCmd(args []string) {
 			}
 			id = fmt.Sprintf("sup-%s-%s", sup, statusResp.State.Execution)
 		}
-		var evs []string
-		for _, p := range strings.Split(eventsCSV, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				evs = append(evs, p)
-			}
-		}
+		evs := parseHookEventsCSV(eventsCSV)
 		req.Op = sessionhost.HookAddOp
 		req.Hook = &sessionhost.WakeHook{
 			ID:              id,
