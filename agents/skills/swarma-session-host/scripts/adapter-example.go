@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 

@@ -10,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 )
 
 // Own transport cleanup is independent of ordinary input admission. There is
@@ -159,10 +158,11 @@ func TestUnknownEventAndTerminalEscapeEnvelopeSkeleton(t *testing.T) {
 	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
-			d, _, err := codexadapter.OpenDriver(ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: "provider", Model: "model", Effort: "effort"}, Workspace: workspace}, nil)
+			d, _, err := OpenRuntimeDriver("", "codex", "", "", ap.Config{NativeRelease: CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: "provider", Model: "model", Effort: "effort"}, Workspace: workspace}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer d.Close()
 			tail := &debugTail{now: time.Now, epoch: 1, execution: "fixture"}
 			d.SetDebugObserver(tail.observe)
 			if _, err := d.Begin(); err != nil {

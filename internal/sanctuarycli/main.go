@@ -21,12 +21,10 @@ import (
 	"syscall"
 	"time"
 
-	claudedriver "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/claude/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -402,7 +400,7 @@ func serve(args []string, withRunner bool) int {
 	if (cfg.NoticeMode != "" && cfg.NoticeMode != sessionhost.SyntheticNotice && cfg.NoticeMode != sessionhost.WorkReference) || (cfg.NoticeMode == sessionhost.WorkReference && adapter != "codex") {
 		fail("unsupported_notice_mode", 2)
 	}
-	if (cfg.NoticeMode == sessionhost.WorkReference && codexPolicy != codexadapter.YoloPolicy) || (cfg.NoticeMode != sessionhost.WorkReference && codexPolicy != "") {
+	if (cfg.NoticeMode == sessionhost.WorkReference && codexPolicy != sessionhost.CodexYoloPolicy) || (cfg.NoticeMode != sessionhost.WorkReference && codexPolicy != "") {
 		fail("unsupported_codex_policy", 2)
 	}
 	switch adapter {
@@ -416,15 +414,23 @@ func serve(args []string, withRunner bool) int {
 		}
 		cfg.ProtocolName = "codex"
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-			return codexadapter.OpenDriverWithOptions(ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, codexadapter.DriverOptions{NoticeMode: cfg.NoticeMode, PermissionPolicy: codexPolicy}, saved)
+			d, off, err := sessionhost.OpenRuntimeDriver("", "codex", cfg.NoticeMode, codexPolicy, ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, saved)
+			if err != nil {
+				return nil, 0, err
+			}
+			return d, off, nil
 		}
-	case "claude", claudedriver.DriverName:
+	case "claude", sessionhost.ClaudeDriverName:
 		if inputState != "" {
 			fail("synthetic_input_state_not_allowed", 2)
 		}
-		cfg.ProtocolName = claudedriver.DriverName
+		cfg.ProtocolName = sessionhost.ClaudeDriverName
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-			return claudedriver.OpenDriver(ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, saved)
+			d, off, err := sessionhost.OpenRuntimeDriver("", sessionhost.ClaudeDriverName, "", "", ap.Config{NativeRelease: nativeRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: workspace}, saved)
+			if err != nil {
+				return nil, 0, err
+			}
+			return d, off, nil
 		}
 	default:
 		fail("unsupported_adapter", 2)

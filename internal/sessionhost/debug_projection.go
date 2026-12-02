@@ -1,10 +1,78 @@
 package sessionhost
 
 import (
+	"bytes"
 	"encoding/json"
-
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	"io"
 )
+
+// DebugPayloadEnvelope validates that frame is a single JSON object within
+// CodexMaxFrame bytes with unique object keys, a non-empty method, and neither
+// result nor error fields.
+func DebugPayloadEnvelope(frame []byte) bool {
+	if len(frame) == 0 || len(frame) > CodexMaxFrame || !json.Valid(frame) {
+		return false
+	}
+	trimmed := bytes.TrimSpace(frame)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !jsonUniqueKeys(frame) {
+		return false
+	}
+	var e struct {
+		Method string          `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(frame, &e) == nil && e.Method != "" && len(e.Result) == 0 && len(e.Error) == 0
+}
+
+func jsonUniqueKeys(b []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(b))
+	var value func(int) bool
+	value = func(depth int) bool {
+		if depth > 32 {
+			return false
+		}
+		t, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch t {
+		case json.Delim('{'):
+			seen := make(map[string]bool)
+			for d.More() {
+				k, err := d.Token()
+				if err != nil {
+					return false
+				}
+				s, ok := k.(string)
+				if !ok || seen[s] {
+					return false
+				}
+				seen[s] = true
+				if !value(depth + 1) {
+					return false
+				}
+			}
+			end, err := d.Token()
+			return err == nil && end == json.Delim('}')
+		case json.Delim('['):
+			for d.More() {
+				if !value(depth + 1) {
+					return false
+				}
+			}
+			end, err := d.Token()
+			return err == nil && end == json.Delim(']')
+		}
+		_, delim := t.(json.Delim)
+		return !delim
+	}
+	if !value(0) {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF
+}
 
 // These are presentation-only, fixture-qualified families. No field acquires
 // native response authority. In particular, never retain a raw params/result,
@@ -50,7 +118,7 @@ func debugProject(frame []byte) (kind, thread, turn string, payload []byte) {
 	diagnostic := func() (string, string, string, []byte) {
 		return "diagnostic", "", "", []byte(`{"diagnostic":"unqualified_payload"}`)
 	}
-	if !codexadapter.DebugPayloadEnvelope(frame) {
+	if !DebugPayloadEnvelope(frame) {
 		return diagnostic()
 	}
 	var in debugPayload

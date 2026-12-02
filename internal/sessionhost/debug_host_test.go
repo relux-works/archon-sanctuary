@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 )
 
 // debugProtocolConfig mirrors the external protocol fixture setup for in-package
@@ -43,7 +42,11 @@ func debugProtocolConfig(t *testing.T, mode string) (Config, string) {
 		Selection:    Selection{Vendor: "unfamiliar-provider", Model: "unfamiliar-model", Reasoning: "unfamiliar-effort"},
 		ProtocolName: "codex", PollInterval: 10 * time.Millisecond, IOTimeout: time.Second}
 	cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-		return codexadapter.OpenDriver(ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, saved)
+		d, off, err := OpenRuntimeDriver("", "codex", "", "", ap.Config{NativeRelease: CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, saved)
+		if err != nil {
+			return nil, 0, err
+		}
+		return d, off, nil
 	}
 	return cfg, dir
 }

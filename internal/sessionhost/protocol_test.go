@@ -14,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -108,10 +107,10 @@ func TestProtocolProcess(t *testing.T) {
 			if mode == "long-output" || mode == "partial-output" || mode == "oversized-output" {
 				prefix := []byte(`{"method":"future/notification","params":{"text":"`)
 				suffix := []byte(`"}}`)
-				line := append(append(append([]byte(nil), prefix...), bytes.Repeat([]byte("private-output-canary-"), codexadapter.MaxFrame/21+1)...), suffix...)
-				line = append(append(append([]byte(nil), prefix...), line[len(prefix):codexadapter.MaxFrame-len(suffix)]...), suffix...)
+				line := append(append(append([]byte(nil), prefix...), bytes.Repeat([]byte("private-output-canary-"), sessionhost.CodexMaxFrame/21+1)...), suffix...)
+				line = append(append(append([]byte(nil), prefix...), line[len(prefix):sessionhost.CodexMaxFrame-len(suffix)]...), suffix...)
 				if mode == "oversized-output" {
-					if _, err := os.Stdout.Write(bytes.Repeat([]byte("x"), codexadapter.MaxFrame+1)); err != nil {
+					if _, err := os.Stdout.Write(bytes.Repeat([]byte("x"), sessionhost.CodexMaxFrame+1)); err != nil {
 						os.Exit(22)
 					}
 					continue
@@ -198,11 +197,15 @@ func setupProtocolNoticeMode(t *testing.T, mode, noticeMode string) (sessionhost
 		Selection:    sessionhost.Selection{Vendor: "unfamiliar-provider", Model: "unfamiliar-model", Reasoning: "unfamiliar-effort"},
 		ProtocolName: "codex", PollInterval: 10 * time.Millisecond, IOTimeout: time.Second}
 	cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-		opts := codexadapter.DriverOptions{NoticeMode: noticeMode}
+		permPolicy := ""
 		if noticeMode == sessionhost.WorkReference {
-			opts.PermissionPolicy = codexadapter.YoloPolicy
+			permPolicy = sessionhost.CodexYoloPolicy
 		}
-		return codexadapter.OpenDriverWithOptions(ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, opts, saved)
+		d, off, err := sessionhost.OpenRuntimeDriver("", "codex", noticeMode, permPolicy, ap.Config{NativeRelease: sessionhost.CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, saved)
+		if err != nil {
+			return nil, 0, err
+		}
+		return d, off, nil
 	}
 	return cfg, s, dir
 }

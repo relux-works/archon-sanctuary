@@ -8,12 +8,10 @@ import (
 	"slices"
 	"time"
 
-	claudedriver "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/claude/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/fixtureadapters"
 	host "github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 
@@ -113,7 +111,11 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 	case "codex":
 		cfg.ProtocolName = "codex"
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-			return codexadapter.OpenDriverWithOptions(
+			d, off, err := host.OpenRuntimeDriver(
+				"",
+				"codex",
+				noticeMode,
+				options.PermissionPolicy,
 				ap.Config{
 					NativeRelease: options.NativeRelease,
 					Lifecycle:     ap.Create,
@@ -124,17 +126,21 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 					},
 					Workspace: options.Workspace,
 				},
-				codexadapter.DriverOptions{
-					NoticeMode:       noticeMode,
-					PermissionPolicy: options.PermissionPolicy,
-				},
 				saved,
 			)
+			if err != nil {
+				return nil, 0, err
+			}
+			return d, off, nil
 		}
-	case "claude", claudedriver.DriverName:
-		cfg.ProtocolName = claudedriver.DriverName
+	case "claude", host.ClaudeDriverName:
+		cfg.ProtocolName = host.ClaudeDriverName
 		cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-			return claudedriver.OpenDriver(
+			d, off, err := host.OpenRuntimeDriver(
+				"",
+				host.ClaudeDriverName,
+				"",
+				"",
 				ap.Config{
 					NativeRelease: options.NativeRelease,
 					Lifecycle:     ap.Create,
@@ -147,6 +153,10 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 				},
 				saved,
 			)
+			if err != nil {
+				return nil, 0, err
+			}
+			return d, off, nil
 		}
 	default:
 		return nil, errors.New("unsupported_adapter")

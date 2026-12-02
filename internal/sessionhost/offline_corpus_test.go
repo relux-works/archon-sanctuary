@@ -20,12 +20,11 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/adaptercorpus"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/adaptercorpus"
 )
 
 const offlineOutputSentinel = "fabricated-offline-output-only-canary"
@@ -78,7 +77,7 @@ func TestOfflineRPCChild(t *testing.T) {
 		output.Lock()
 		switch string(mode) {
 		case "overflow", "overflow-eof":
-			_, err = os.Stdout.Write(bytes.Repeat([]byte("x"), codexadapter.MaxFrame+1))
+			_, err = os.Stdout.Write(bytes.Repeat([]byte("x"), sessionhost.CodexMaxFrame+1))
 			if err == nil && string(mode) == "overflow-eof" {
 				_, err = io.WriteString(os.Stdout, "{\"method\":\"future/notification\",\"params\":{\"text\":\""+offlineOutputSentinel)
 				if err == nil {
@@ -160,6 +159,13 @@ type offlineDriver struct {
 	observeErr   string
 	cycles       uint64
 	cycleChanged chan struct{}
+}
+
+func (d *offlineDriver) Close() error {
+	if closer, ok := d.Driver.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 func (d *offlineDriver) Prepare(in ap.Input) (ap.Transition, error) {
@@ -322,7 +328,11 @@ func TestOfflineDriverObservationCompletion(t *testing.T) {
 func offlineConfig(dir, socket string) sessionhost.Config {
 	cfg := sessionhost.Config{StateDir: filepath.Join(dir, "state"), Socket: socket, Execution: "offline-execution", Selection: sessionhost.Selection{Vendor: "offline-provider", Model: "offline-model", Reasoning: "offline-effort"}, ProtocolName: "codex", PollInterval: time.Millisecond, IOTimeout: time.Second}
 	cfg.ProtocolFactory = func(saved []byte) (ap.Driver, uint64, error) {
-		return codexadapter.OpenDriver(ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, saved)
+		d, off, err := sessionhost.OpenRuntimeDriver("", "codex", "", "", ap.Config{NativeRelease: sessionhost.CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: dir}, saved)
+		if err != nil {
+			return nil, 0, err
+		}
+		return d, off, nil
 	}
 	return cfg
 }
@@ -696,7 +706,17 @@ func TestOfflineHostCorpus(t *testing.T) {
 				receipt.TargetInputsAtBarrier = offlineTurns(t, dir)
 			} else {
 				cmd := exec.Command(binary, "-test.run=^TestOfflineHostProcess$", "-test.v")
-				env := []string{"SESSION_HOST_OFFLINE_HOST=1", "OFFLINE_DIR=" + dir, "OFFLINE_SOCKET=" + cfg.Socket, "GORACE=atexit_sleep_ms=0"}
+				env := []string{
+					"SESSION_HOST_OFFLINE_HOST=1",
+					"OFFLINE_DIR=" + dir,
+					"OFFLINE_SOCKET=" + cfg.Socket,
+					"GORACE=atexit_sleep_ms=0",
+					"PATH=" + os.Getenv("PATH"),
+					"HOME=" + os.Getenv("HOME"),
+				}
+				if rp := os.Getenv(sessionhost.RuntimeProviderEnvVar); rp != "" {
+					env = append(env, sessionhost.RuntimeProviderEnvVar+"="+rp)
+				}
 				if tc.B == 1 {
 					env = append(env, "OFFLINE_PREPARE_BARRIER=1")
 				}

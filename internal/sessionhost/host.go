@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/admission"
 	"github.com/relux-works/haligward-sanctuary/internal/goal"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/unstuck"
 )
 
@@ -203,10 +205,13 @@ type Host struct {
 	selfToken           string
 	unstuckEngine       *unstuck.Engine
 	goalCtrl            *goal.Controller
-	outputOffset        uint64
-	runnerReadOffset    uint64
-	consumedOffset      uint64
-	recovering          bool
+	outputOffset           uint64
+	runnerReadOffset       uint64
+	consumedOffset         uint64
+	lastVerifiedCheckpoint []byte
+	lastVerifiedFrontier   uint64
+	hasVerifiedCheckpoint  bool
+	recovering             bool
 	protocolFailed      bool
 	writeBlocked        bool
 	notificationBinding *NotificationBinding
@@ -424,6 +429,13 @@ func Open(cfg Config) (*Host, error) {
 	}
 	var driver ap.Driver
 	var outputOffset uint64
+	var savedCheckpoint []byte
+	closeDriverOnErr := true
+	defer func() {
+		if closeDriverOnErr {
+			closeIfCloser(driver)
+		}
+	}()
 	if protocol {
 		var saved []byte
 		if state.Protocol != nil {
@@ -434,6 +446,7 @@ func Open(cfg Config) (*Host, error) {
 			store.close()
 			return nil, errors.New("protocol_restore_refused")
 		}
+		savedCheckpoint = bytes.Clone(saved)
 		// Work-reference factories must attest the same immutable rendering mode.
 		// Legacy factories without this opt-in remain synthetic only.
 		configured, declared := driver.(interface{ NoticeMode() string })
@@ -564,6 +577,11 @@ func Open(cfg Config) (*Host, error) {
 		selfTok = GenerateSelfToken()
 	}
 	h := &Host{cfg: cfg, store: store, client: client, state: state, ctx: workCtx, cancel: workCancel, kick: make(chan struct{}, 1), driver: driver, runnerPID: claim.PID, selfToken: selfTok, unstuckEngine: unstuckEng, goalCtrl: goalController, outputOffset: outputOffset, runnerReadOffset: uint64(claim.BaseOffset), consumedOffset: uint64(claim.BaseOffset), recovering: exists}
+	if protocol && len(savedCheckpoint) > 0 && state.Protocol != nil && bytes.Equal(savedCheckpoint, state.Protocol.Checkpoint) {
+		h.lastVerifiedCheckpoint = savedCheckpoint
+		h.lastVerifiedFrontier = outputOffset
+		h.hasVerifiedCheckpoint = true
+	}
 	if state.DebugAttach {
 		if err := h.openDebug(exists); err != nil {
 			h.cancel()
@@ -612,7 +630,21 @@ func Open(cfg Config) (*Host, error) {
 		go h.dispatch()
 	}
 	h.wake()
+	closeDriverOnErr = false
 	return h, nil
+}
+
+func closeIfCloser(v any) {
+	if v == nil {
+		return
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return
+	}
+	if c, ok := v.(io.Closer); ok {
+		_ = c.Close()
+	}
 }
 
 func (h *Host) persistLocked(next State) error {
@@ -1029,10 +1061,12 @@ func (h *Host) Close() error {
 			h.debug.close()
 		}
 		backend := h.backend
+		driver := h.driver
 		h.mu.Unlock()
 		if closer, ok := backend.(interface{ Close() error }); ok {
 			_ = closer.Close()
 		}
+		closeIfCloser(driver)
 		ctx, cancel := context.WithTimeout(context.Background(), h.cfg.IOTimeout)
 		h.client.Call(ctx, runner.Request{Op: "release", Execution: h.cfg.Execution, Epoch: h.state.Epoch})
 		cancel()

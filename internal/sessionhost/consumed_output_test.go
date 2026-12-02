@@ -3,12 +3,12 @@ package sessionhost_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
@@ -30,7 +30,7 @@ func TestProtocolConsumedOutputBounds(t *testing.T) {
 				deadline := time.Now().Add(time.Second)
 				for {
 					r := inspectRunner(t, cfg)
-					if r.BaseOffset > 6*codexadapter.MaxFrame {
+					if r.BaseOffset > 6*sessionhost.CodexMaxFrame {
 						if r.Overflow || r.Offset-r.BaseOffset > runner.MaxOutput {
 							t.Fatal("invalid retained window")
 						}
@@ -148,9 +148,12 @@ func TestProtocolConsumeReplyLoss(t *testing.T) {
 			if err := json.Unmarshal(saved, &state); err != nil {
 				t.Fatal(err)
 			}
-			_, frontier, err := cfg.ProtocolFactory(state.Protocol.Checkpoint)
+			restored, frontier, err := cfg.ProtocolFactory(state.Protocol.Checkpoint)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if closer, ok := restored.(io.Closer); ok {
+				_ = closer.Close()
 			}
 			r := inspectRunner(t, direct)
 			if frontier == 0 || uint64(r.BaseOffset) > frontier || (fault == "before" && uint64(r.BaseOffset) == frontier) || (fault == "after" && uint64(r.BaseOffset) != frontier) {

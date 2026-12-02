@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward-pantheon/pkg/launchspec"
+	"github.com/relux-works/haligward-sanctuary/internal/launchspec"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward-pantheon/pkg/launchspec"
+	"github.com/relux-works/haligward-sanctuary/internal/launchspec"
 )
 
 // UpStatus describes the planned or executed outcome for one seat in UpReport.

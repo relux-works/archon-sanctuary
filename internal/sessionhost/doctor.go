@@ -11,8 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/relux-works/haligward-pantheon/pkg/capabilitydrift"
 )
 
 // DoctorSeverity classifies diagnostic findings produced by RunDoctor.
@@ -24,13 +22,14 @@ const (
 )
 
 // DoctorOptions configures a Sanctuary health audit across session directories
-// and (when CheckCLIs is enabled) installed agent CLIs via Pantheon.
+// and (when CheckCLIs is enabled) installed agent CLIs via runtime-provider/v1.
 type DoctorOptions struct {
 	HomeDir         string
 	Execution       string
 	ActiveOnly      bool
 	CheckCLIs       bool
 	CLIEnv          []string
+	RuntimeProvider string
 	ProbeTimeout    time.Duration
 	MaxSymlinkDepth int
 }
@@ -68,7 +67,7 @@ type DoctorReport struct {
 	WarnCount      int                     `json:"warn_count"`
 	Findings       []DoctorFinding         `json:"findings"`
 	Sessions       []DoctorSessionStatus   `json:"sessions"`
-	CLIs           *capabilitydrift.Report `json:"clis,omitempty"`
+	CLIs           *CapabilityDriftReport `json:"clis,omitempty"`
 }
 
 // RunDoctor audits Sanctuary session directories for active host.sock liveness,
@@ -336,25 +335,37 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		if cliEnv == nil {
 			cliEnv = os.Environ()
 		}
-		cliRep := capabilitydrift.ProbeAll(ctx, cliEnv)
-		report.CLIs = &cliRep
-		for _, hr := range cliRep.Harnesses {
-			for _, f := range hr.Findings {
-				sev := DoctorSeverityWarn
-				if f.Severity == capabilitydrift.SeverityError {
-					sev = DoctorSeverityError
-					report.ErrorCount++
-				} else {
-					report.WarnCount++
+		cliRep, derr := NewRuntimeProvider(opts.RuntimeProvider).Drift(ctx, "", false, cliEnv)
+		if derr != nil {
+			report.ErrorCount++
+			report.Findings = append(report.Findings, DoctorFinding{
+				Code:      runtimeProviderErrorCode(derr),
+				Severity:  DoctorSeverityError,
+				Execution: "cli",
+				Subject:   "runtime_provider",
+				Detail:    derr.Error(),
+				Hint:      "verify HALIGWARD_RUNTIME_PROVIDER or ~/.haligward/config.json providers.runtime_provider",
+			})
+		} else {
+			report.CLIs = &cliRep
+			for _, hr := range cliRep.Harnesses {
+				for _, f := range hr.Findings {
+					sev := DoctorSeverityWarn
+					if f.Severity == CapabilityDriftError {
+						sev = DoctorSeverityError
+						report.ErrorCount++
+					} else {
+						report.WarnCount++
+					}
+					report.Findings = append(report.Findings, DoctorFinding{
+						Code:      "cli_" + f.Code,
+						Severity:  sev,
+						Execution: "cli",
+						Subject:   hr.System,
+						Detail:    f.Detail,
+						Hint:      f.Hint,
+					})
 				}
-				report.Findings = append(report.Findings, DoctorFinding{
-					Code:      "cli_" + f.Code,
-					Severity:  sev,
-					Execution: "cli",
-					Subject:   string(hr.System),
-					Detail:    f.Detail,
-					Hint:      f.Hint,
-				})
 			}
 		}
 	}
@@ -437,7 +448,7 @@ func RenderDoctorReport(report DoctorReport) string {
 	}
 	if report.CLIs != nil {
 		b.WriteByte('\n')
-		b.WriteString(capabilitydrift.RenderReport(*report.CLIs))
+		b.WriteString(RenderCapabilityDriftReport(*report.CLIs))
 	}
 	return b.String()
 }

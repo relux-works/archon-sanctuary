@@ -7,8 +7,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 )
 
 func TestPrediscardPayloadViewCanonicalProgressSkeleton(t *testing.T) {
@@ -16,11 +15,12 @@ func TestPrediscardPayloadViewCanonicalProgressSkeleton(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: "provider", Model: "model", Effort: "effort"}, Workspace: workspace}
-	d, _, err := codexadapter.OpenDriver(cfg, nil)
+	cfg := ap.Config{NativeRelease: CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: "provider", Model: "model", Effort: "effort"}, Workspace: workspace}
+	d, _, err := OpenRuntimeDriver("", "codex", "", "", cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer d.Close()
 	tail := &debugTail{now: time.Now, epoch: 1, execution: "fixture"}
 	d.SetDebugObserver(tail.observe)
 	if _, err := d.Begin(); err != nil {
@@ -49,10 +49,11 @@ func TestPrediscardPayloadViewCanonicalProgressSkeleton(t *testing.T) {
 	if len(transition.Actions) != 2 {
 		t.Fatal("stalled viewer blocked canonical handshake")
 	}
-	_, frontier, err := codexadapter.OpenDriver(cfg, transition.Checkpoint)
+	restored, frontier, err := OpenRuntimeDriver("", "codex", "", "", cfg, transition.Checkpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = restored.Close()
 	if frontier != offset || frontier <= debugTailBytes {
 		t.Fatalf("canonical frontier %d want %d", frontier, offset)
 	}

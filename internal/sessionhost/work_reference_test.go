@@ -4,15 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
-	codexadapter "github.com/relux-works/haligward-pantheon/pkg/agentic/systems/codex/sessiondriver"
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
@@ -162,11 +162,18 @@ func TestWorkReferenceFactoryModeConflict(t *testing.T) {
 		bad.ProtocolFactory = func(cp []byte) (ap.Driver, uint64, error) {
 			if missing {
 				d, o, e := cfg.ProtocolFactory(cp)
+				if closer, ok := d.(io.Closer); ok {
+					t.Cleanup(func() { _ = closer.Close() })
+				}
 				return struct{ ap.Driver }{d}, o, e
 			}
 			// A misconfigured factory ignores the saved work checkpoint. The
 			// host's separate mode check must still catch it before Begin.
-			return codexadapter.OpenDriver(ap.Config{NativeRelease: codexadapter.ObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: filepath.Dir(cfg.StateDir)}, nil)
+			d, o, e := sessionhost.OpenRuntimeDriver("", "codex", "", "", ap.Config{NativeRelease: sessionhost.CodexObservedRelease, Lifecycle: ap.Create, Selection: ap.Selection{Provider: cfg.Selection.Vendor, Model: cfg.Selection.Model, Effort: cfg.Selection.Reasoning}, Workspace: filepath.Dir(cfg.StateDir)}, nil)
+			if e != nil {
+				return nil, 0, e
+			}
+			return d, o, nil
 		}
 		if other, err := sessionhost.Open(bad); err == nil || err.Error() != "protocol_notice_mode_conflict" {
 			if other != nil {

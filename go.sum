@@ -1,8 +1,0 @@
-github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
-github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
-github.com/relux-works/curator-network-profiles v0.2.0 h1:Y9A1rn7TGClTAvdi49SrIxfqzO0p+PzUAW6UErivLcs=
-github.com/relux-works/curator-network-profiles v0.2.0/go.mod h1:KlPpVwgH45EtLFWodP1ofqWc+amLHGuftUVoZ1rsWhg=
-github.com/relux-works/haligward-pantheon v0.8.1-0.20261201141703-38405c6b0b19 h1:2pf/Dd2V69AeNJrq7Oc6eZY6yN5MtxS1+fgMFcwAPlk=
-github.com/relux-works/haligward-pantheon v0.8.1-0.20261201141703-38405c6b0b19/go.mod h1:87SxVDUI5lc5OBzubcPqgSbs89miNXRNo4CmvyehCC4=
-golang.org/x/sys v0.43.0 h1:Rlag2XtaFTxp19wS8MXlJwTvoh8ArU6ezoyFsMyCTNI=
-golang.org/x/sys v0.43.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

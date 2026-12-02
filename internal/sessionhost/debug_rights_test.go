@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 )
 
 // AttachUnadvertised / DetachModeCompatibility (host portion): a legacy

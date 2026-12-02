@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/relux-works/haligward-sanctuary/internal/admission"
-	"github.com/relux-works/haligward-pantheon/pkg/sessiondriver/fixtureadapters"
+	"github.com/relux-works/haligward-sanctuary/internal/sessiondriver/fixtureadapters"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
 )
 

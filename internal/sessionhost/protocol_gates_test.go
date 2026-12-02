@@ -3,6 +3,7 @@ package sessionhost_test
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/localipc"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
 	"github.com/relux-works/haligward-sanctuary/internal/sessionhost"
@@ -43,6 +44,13 @@ func (d securityProtocol) NoticeMode() string {
 		return configured.NoticeMode()
 	}
 	return sessionhost.SyntheticNotice
+}
+
+func (d securityProtocol) Close() error {
+	if closer, ok := d.Driver.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 func protocolSecurityStopLatch(t *testing.T, mode string) {

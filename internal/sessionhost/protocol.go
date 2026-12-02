@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	ap "github.com/relux-works/haligward-pantheon/pkg/sessiondriver"
 	"github.com/relux-works/haligward-sanctuary/internal/runner"
+	ap "github.com/relux-works/haligward-sanctuary/internal/sessiondriver"
 )
 
 // ProtocolState retains bounded outgoing frames and protocol metadata. Incoming
@@ -454,10 +454,20 @@ func (h *Host) pollProtocol() bool {
 	if observeErr == nil && err == nil {
 		// Restore uses exactly the successfully persisted metadata checkpoint;
 		// it excludes any in-memory partial frame and performs no native I/O.
-		var restored ap.Driver
-		restored, frontier, err = h.cfg.ProtocolFactory(h.state.Protocol.Checkpoint)
-		if err == nil && (restored == nil || frontier < h.consumedOffset || frontier > h.outputOffset) {
-			err = errors.New("protocol_consumption_refused")
+		if h.hasVerifiedCheckpoint && bytes.Equal(h.state.Protocol.Checkpoint, h.lastVerifiedCheckpoint) && h.lastVerifiedFrontier >= h.consumedOffset && h.lastVerifiedFrontier <= h.outputOffset {
+			frontier = h.lastVerifiedFrontier
+		} else {
+			var restored ap.Driver
+			restored, frontier, err = h.cfg.ProtocolFactory(h.state.Protocol.Checkpoint)
+			closeIfCloser(restored)
+			if err == nil && (restored == nil || frontier < h.consumedOffset || frontier > h.outputOffset) {
+				err = errors.New("protocol_consumption_refused")
+			}
+			if err == nil {
+				h.lastVerifiedCheckpoint = bytes.Clone(h.state.Protocol.Checkpoint)
+				h.lastVerifiedFrontier = frontier
+				h.hasVerifiedCheckpoint = true
+			}
 		}
 	}
 	priorConsumed := h.consumedOffset
