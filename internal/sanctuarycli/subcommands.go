@@ -48,7 +48,7 @@ func resolveSocket(homeDir, execution, socket string) string {
 		execution = executionFromEnv()
 	}
 	if execution != "" {
-		return sessionhost.ResolveSessionPaths(homeDir, execution, "", "", "").HostSocket
+		return sessionhost.ResolveExistingHostSocket(homeDir, execution)
 	}
 	return ""
 }
@@ -426,7 +426,7 @@ func hooksCmd(args []string) {
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("hooks "+sub, flag.ExitOnError)
-	var homeDir, execution, socket, id, eventsCSV, targetExec, tmuxSess, cmdStr, promptTpl string
+	var homeDir, execution, socket, id, eventsCSV, targetExec, targetSocket, tmuxSess, cmdStr, promptTpl string
 	var once, repeatable bool
 	var timeout time.Duration
 	flags.StringVar(&homeDir, "home", "", "session-host home directory")
@@ -439,6 +439,8 @@ func hooksCmd(args []string) {
 		flags.StringVar(&id, "id", "", "wake hook ID")
 		flags.StringVar(&eventsCSV, "on", defaultEvents, "comma-separated events: quiescent,goal_step,goal_completed,goal_stalled,unstuck,intervention_needed (defaults to intervention_needed,goal_stalled,goal_completed; pass --on quiescent or --once --on quiescent for quiescence watches)")
 		flags.StringVar(&targetExec, "notify-execution", "", "supervisor session execution ID to wake")
+		flags.StringVar(&targetSocket, "notify-socket", "", "explicit supervisor host.sock path for cross-UID WakeHook delivery")
+		flags.StringVar(&targetSocket, "target-socket", "", "alias for --notify-socket")
 		flags.StringVar(&tmuxSess, "tmux", "", "supervisor tmux session to notify")
 		flags.StringVar(&cmdStr, "command", "", "local shell command to run on wake")
 		flags.StringVar(&promptTpl, "prompt", "", "custom wake prompt message")
@@ -480,6 +482,7 @@ func hooksCmd(args []string) {
 			ID:              id,
 			Events:          evs,
 			TargetExecution: targetExec,
+			TargetSocket:    targetSocket,
 			TmuxSession:     tmuxSess,
 			Command:         cmdStr,
 			PromptTemplate:  promptTpl,

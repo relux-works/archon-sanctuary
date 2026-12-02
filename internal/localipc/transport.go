@@ -85,20 +85,76 @@ func decodeFrame(reader io.Reader, value any, allowUnknown bool) error {
 
 // Listen refuses occupied paths; it never removes somebody else's socket.
 func Listen(path string) (*net.UnixListener, error) {
+	ln, _, err := ListenWithOptions(path, ListenOptions{})
+	return ln, err
+}
+
+// ListenWithOptions binds a Unix domain socket at path with strict fail-closed
+// permissions. By default (empty SocketGroup and 0/0600 SocketMode) it enforces
+// a private 0700 parent directory and 0600 same-UID socket. When SocketGroup is
+// specified with mode 0660 (or omitted mode, defaulting to 0660), it enforces a
+// non-world-accessible parent directory, sets socket group ownership to
+// SocketGroup, and sets mode 0660.
+func ListenWithOptions(path string, opts ListenOptions) (*net.UnixListener, ListenACL, error) {
 	if !filepath.IsAbs(path) || len(path) > 100 {
-		return nil, fmt.Errorf("invalid_socket_path")
+		return nil, ListenACL{}, fmt.Errorf("invalid_socket_path")
 	}
+	group := opts.SocketGroup
+	mode := opts.SocketMode
+	if mode != 0 && mode != 0o600 && mode != 0o660 {
+		return nil, ListenACL{}, errors.New("invalid_socket_mode")
+	}
+	if mode == 0o660 && group == "" {
+		return nil, ListenACL{}, errors.New("socket_group_required")
+	}
+	if group == "" {
+		mode = 0o600
+	} else if mode == 0 {
+		mode = 0o660
+	}
+
 	parent, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !parent.IsDir() || parent.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("socket_directory_not_private")
+	if err != nil || !parent.IsDir() {
+		return nil, ListenACL{}, errors.New("socket_directory_not_private")
 	}
+	if group == "" {
+		if parent.Mode().Perm()&0o077 != 0 {
+			return nil, ListenACL{}, errors.New("socket_directory_not_private")
+		}
+	} else {
+		// Group-shared socket directory MUST NEVER have world access bits.
+		if parent.Mode().Perm()&0o007 != 0 {
+			return nil, ListenACL{}, errors.New("socket_directory_not_private")
+		}
+	}
+
+	var acl ListenACL
+	acl.Mode = mode
+	if group != "" {
+		gid, gerr := ResolveGroupGID(group)
+		if gerr != nil {
+			return nil, ListenACL{}, gerr
+		}
+		acl.AllowGroup = mode == 0o660
+		acl.GroupName = group
+		acl.AllowedGID = gid
+	}
+
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		return nil, err
+		return nil, ListenACL{}, err
 	}
-	if err := os.Chmod(path, 0600); err != nil {
+	if group != "" {
+		if err := os.Chown(path, -1, int(acl.AllowedGID)); err != nil {
+			listener.Close()
+			_ = os.Remove(path)
+			return nil, ListenACL{}, err
+		}
+	}
+	if err := os.Chmod(path, mode); err != nil {
 		listener.Close()
-		return nil, err
+		_ = os.Remove(path)
+		return nil, ListenACL{}, err
 	}
-	return listener, nil
+	return listener, acl, nil
 }

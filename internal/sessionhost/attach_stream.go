@@ -173,7 +173,7 @@ func serveAttachConn(ctx context.Context, conn net.Conn, reader *bufio.Reader, i
 }
 
 // DialAttachUnix dials a local host.sock for streaming native PTY attach after
-// verifying kernel PeerUID == os.Getuid().
+// verifying kernel peer credentials (same-UID, or shared 0660 IPC group socket).
 func DialAttachUnix(ctx context.Context, socket string) (net.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -182,8 +182,7 @@ func DialAttachUnix(ctx context.Context, socket string) (net.Conn, error) {
 		return nil, errors.New("host_unavailable")
 	}
 	unixConn := conn.(*net.UnixConn)
-	uid, err := localipc.PeerUID(unixConn)
-	if err != nil || uid != uint32(os.Getuid()) {
+	if err := localipc.VerifyClientPeer(socket, unixConn); err != nil {
 		_ = unixConn.Close()
 		return nil, errors.New("host_peer_refused")
 	}

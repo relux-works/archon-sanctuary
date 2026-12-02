@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -60,6 +59,13 @@ func Serve(ctx context.Context, socket string, host *Host, timeout time.Duration
 // ServeListener lets the CLI reserve its endpoint before host admission, so an
 // occupied control path cannot trigger queued delivery as a startup side effect.
 func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, timeout time.Duration) error {
+	return ServeListenerWithACL(ctx, listener, host, timeout, localipc.ListenACL{})
+}
+
+// ServeListenerWithACL serves host over listener enforcing the kernel peer
+// credential policy in acl (same-UID only by default; same-UID OR AllowedGID
+// when opt-in group-shared 0660 mode is active).
+func ServeListenerWithACL(ctx context.Context, listener *net.UnixListener, host *Host, timeout time.Duration, acl localipc.ListenACL) error {
 	if timeout <= 0 || timeout > time.Minute {
 		return errors.New("invalid_server_timeout")
 	}
@@ -151,8 +157,7 @@ func ServeListener(ctx context.Context, listener *net.UnixListener, host *Host, 
 			defer releaseSlot()
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(timeout))
-			uid, err := localipc.PeerUID(conn)
-			if err != nil || uid != uint32(os.Getuid()) {
+			if _, err := localipc.PeerAllowed(conn, acl); err != nil {
 				return
 			}
 			reader := bufio.NewReaderSize(conn, localipc.MaxFrame)
@@ -336,8 +341,7 @@ func Call(ctx context.Context, socket string, request Request) (Response, error)
 		return Response{}, errors.New("host_unavailable")
 	}
 	defer conn.Close()
-	uid, err := localipc.PeerUID(conn.(*net.UnixConn))
-	if err != nil || uid != uint32(os.Getuid()) {
+	if err := localipc.VerifyClientPeer(socket, conn.(*net.UnixConn)); err != nil {
 		return Response{}, errors.New("host_peer_refused")
 	}
 	conn.SetDeadline(deadline)

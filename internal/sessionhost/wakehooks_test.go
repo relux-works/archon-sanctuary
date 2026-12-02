@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -784,5 +785,71 @@ func TestDefaultAutoSupervisorHookExcludesQuiescentWhileExplicitWorks(t *testing
 	wantStanding := "intervention_needed\ngoal_stalled\ngoal_completed\n"
 	if string(rawStanding) != wantStanding {
 		t.Fatalf("standing hook log = %q, want %q", string(rawStanding), wantStanding)
+	}
+}
+
+func TestGroupScopedSocketACLAndWakeHookTargetSocket(t *testing.T) {
+	runRoot, err := os.MkdirTemp("/tmp", "sh-xuid-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runRoot) })
+	myGIDStr := strconv.Itoa(os.Getgid())
+
+	// 1. Coordinator listening on an opt-in 0770/0660 group-scoped socket.
+	coordDir := filepath.Join(runRoot, "coord")
+	if _, err := localipc.EnsureGroupSocketDir(coordDir, myGIDStr); err != nil {
+		t.Fatalf("EnsureGroupSocketDir coord: %v", err)
+	}
+	coordSock := filepath.Join(coordDir, "host.sock")
+	coordLn, coordACL, err := localipc.ListenWithOptions(coordSock, localipc.ListenOptions{
+		SocketGroup: myGIDStr,
+		SocketMode:  0o660,
+	})
+	if err != nil {
+		t.Fatalf("ListenWithOptions coord: %v", err)
+	}
+	coordCfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	coordCfg.Mode = sessionhost.ModeInteractive
+	coordCfg.InteractiveBackend = sessionhost.BackendNative
+	coordHost := openHost(t, coordCfg)
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- sessionhost.ServeListenerWithACL(srvCtx, coordLn, coordHost, 5*time.Second, coordACL)
+	}()
+	t.Cleanup(func() {
+		srvCancel()
+		_ = coordLn.Close()
+		<-srvDone
+	})
+
+	// 2. Verify Call + DialAttachUnix work cleanly over the 0660 group socket.
+	callCtx, callCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	stResp, err := sessionhost.Call(callCtx, coordSock, sessionhost.Request{Op: "status"})
+	callCancel()
+	if err != nil || stResp.Code != "ok" || stResp.State.Execution != coordCfg.Execution {
+		t.Fatalf("Call over 0660 socket failed: err=%v resp=%+v", err, stResp)
+	}
+	attachConn, err := sessionhost.DialAttachUnix(context.Background(), coordSock)
+	if err != nil {
+		t.Fatalf("DialAttachUnix over 0660 socket failed: %v", err)
+	}
+	_ = attachConn.Close()
+
+	// 3. Worker seat delivers a WakeHook directly to coordSock via TargetSocket!
+	workerCfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	workerHost := openHost(t, workerCfg)
+	wh, created := workerHost.EnsureAutoSupervisorHookWithSocket("coord-seat", coordSock)
+	if !created || wh.TargetSocket != coordSock {
+		t.Fatalf("EnsureAutoSupervisorHookWithSocket created=%v wh=%+v", created, wh)
+	}
+	fired := workerHost.FireWakeHooks(context.Background(), sessionhost.WakeEventGoalCompleted, "gate3-1", "gate 3 complete")
+	if fired != 1 {
+		t.Fatalf("expected 1 WakeHook firing, got %d", fired)
+	}
+	coordSnap := coordHost.Snapshot()
+	if len(coordSnap.PendingInteractive) != 1 || !strings.Contains(coordSnap.PendingInteractive[0].Prompt, "gate 3 complete") {
+		t.Fatalf("expected WakeHook delivered over TargetSocket into coord PendingInteractive, got %+v", coordSnap.PendingInteractive)
 	}
 }

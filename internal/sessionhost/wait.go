@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -281,8 +280,7 @@ func Wait(ctx context.Context, socket, execution string, waitTimeout time.Durati
 	}
 	unixConn := conn.(*net.UnixConn)
 	defer unixConn.Close()
-	uid, err := localipc.PeerUID(unixConn)
-	if err != nil || uid != uint32(os.Getuid()) {
+	if err := localipc.VerifyClientPeer(socket, unixConn); err != nil {
 		return Response{}, errors.New("host_peer_refused")
 	}
 	stop := context.AfterFunc(ctx, func() { _ = unixConn.Close() })

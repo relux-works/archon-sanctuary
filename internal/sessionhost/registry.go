@@ -43,6 +43,32 @@ type SessionSummary struct {
 	FreezeReason   string     `json:"freeze_reason,omitempty"`
 }
 
+const DefaultSharedRunDir = "/opt/haligward/run"
+
+// SharedRunSocketPath returns the canonical cross-UID socket path
+// (/opt/haligward/run/<execution>/host.sock) for execution.
+func SharedRunSocketPath(execution string) string {
+	if execution == "" {
+		return ""
+	}
+	return filepath.Join(DefaultSharedRunDir, execution, "host.sock")
+}
+
+// ResolveExistingHostSocket returns the local session host.sock if present, or
+// falls back to /opt/haligward/run/<execution>/host.sock when present on disk.
+func ResolveExistingHostSocket(homeDir, execution string) string {
+	paths := ResolveSessionPaths(homeDir, execution, "", "", "")
+	if _, err := os.Stat(paths.HostSocket); err == nil {
+		return paths.HostSocket
+	}
+	if shared := SharedRunSocketPath(execution); shared != "" {
+		if _, err := os.Stat(shared); err == nil {
+			return shared
+		}
+	}
+	return paths.HostSocket
+}
+
 // DefaultHomeDir resolves the sanctuary home. Explicit environment overrides
 // win; otherwise an existing ~/.haligward/sanctuary, then an existing
 // ~/.archon/sanctuary (so live sessions stay reachable), then a fresh

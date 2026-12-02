@@ -126,7 +126,13 @@ func sleepWakeRetry(ctx context.Context, delay time.Duration) bool {
 }
 
 func deliverWakeHookTarget(ctx context.Context, homeDir, execID string, wh WakeHook, event, msg string) string {
-	targetPaths := ResolveSessionPaths(homeDir, wh.TargetExecution, "", "", "")
+	targetSocket := strings.TrimSpace(wh.TargetSocket)
+	targetLabel := wh.TargetExecution
+	if targetSocket == "" {
+		targetSocket = ResolveExistingHostSocket(homeDir, wh.TargetExecution)
+	} else if targetLabel == "" {
+		targetLabel = targetSocket
+	}
 	backoffs := currentWakeHookRetryBackoff()
 	maxAttempts := len(backoffs) + 1
 	var lastErr string
@@ -135,38 +141,38 @@ func deliverWakeHookTarget(ctx context.Context, homeDir, execID string, wh WakeH
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			if lastErr == "" {
-				lastErr = fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, ctx.Err())
+				lastErr = fmt.Sprintf("target_execution=%s status_error=%v", targetLabel, ctx.Err())
 			}
 			break
 		}
 		attempts = attempt + 1
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		stResp, err := Call(cctx, targetPaths.HostSocket, Request{Op: "status"})
+		stResp, err := Call(cctx, targetSocket, Request{Op: "status"})
 		transient := false
 		if err != nil {
-			lastErr = fmt.Sprintf("target_execution=%s status_error=%v", wh.TargetExecution, err)
+			lastErr = fmt.Sprintf("target_execution=%s status_error=%v", targetLabel, err)
 			transient = isTransientWakeHookTransportError(err)
 		} else if stResp.Code != "ok" {
-			lastErr = fmt.Sprintf("target_execution=%s status_code=%s", wh.TargetExecution, stResp.Code)
+			lastErr = fmt.Sprintf("target_execution=%s status_code=%s", targetLabel, stResp.Code)
 			transient = isTransientWakeHookCode(stResp.Code)
 		} else {
 			noticeID := fmt.Sprintf("wake-%s-%s-%d", execID, wh.ID, time.Now().UnixNano())
-			enqResp, enqErr := Call(cctx, targetPaths.HostSocket, Request{
+			enqResp, enqErr := Call(cctx, targetSocket, Request{
 				Op:        "enqueue",
 				Execution: stResp.State.Execution,
 				Epoch:     stResp.State.Epoch,
 				Notice:    Notice{ID: noticeID, Reference: noticeID, Prompt: msg},
 			})
 			if enqErr != nil {
-				lastErr = fmt.Sprintf("target_execution=%s enqueue_error=%v", wh.TargetExecution, enqErr)
+				lastErr = fmt.Sprintf("target_execution=%s enqueue_error=%v", targetLabel, enqErr)
 				transient = isTransientWakeHookTransportError(enqErr)
 			} else if enqResp.Code != "ok" {
-				lastErr = fmt.Sprintf("target_execution=%s enqueue_code=%s", wh.TargetExecution, enqResp.Code)
+				lastErr = fmt.Sprintf("target_execution=%s enqueue_code=%s", targetLabel, enqResp.Code)
 				transient = isTransientWakeHookCode(enqResp.Code)
 			} else {
 				cancel()
 				if attempts > 1 {
-					logWakeHookInfo(execID, wh.ID, event, fmt.Sprintf("target_execution=%s attempts=%d", wh.TargetExecution, attempts))
+					logWakeHookInfo(execID, wh.ID, event, fmt.Sprintf("target_execution=%s attempts=%d", targetLabel, attempts))
 				}
 				return ""
 			}
@@ -237,6 +243,7 @@ type WakeHook struct {
 	ID                string   `json:"id"`
 	Events            []string `json:"events,omitempty"`
 	TargetExecution   string   `json:"target_execution,omitempty"`
+	TargetSocket      string   `json:"target_socket,omitempty"`
 	TmuxSession       string   `json:"tmux_session,omitempty"`
 	Command           string   `json:"command,omitempty"`
 	PromptTemplate    string   `json:"prompt_template,omitempty"`
@@ -287,19 +294,30 @@ func (h *Host) AutoSupervisorHookEnabled() bool {
 // AutoSupervisorHook is enabled and parentExec is non-empty and distinct from
 // the supervised session's own Execution ID.
 func (h *Host) EnsureAutoSupervisorHook(parentExec string) (WakeHook, bool) {
+	return h.EnsureAutoSupervisorHookWithSocket(parentExec, "")
+}
+
+// EnsureAutoSupervisorHookWithSocket registers a default-on repeatable
+// supervisor WakeHook optionally targeting a cross-UID parentSocket.
+func (h *Host) EnsureAutoSupervisorHookWithSocket(parentExec, parentSocket string) (WakeHook, bool) {
 	parentExec = strings.TrimSpace(parentExec)
-	if parentExec == "" || !h.AutoSupervisorHookEnabled() {
+	parentSocket = strings.TrimSpace(parentSocket)
+	if (parentExec == "" && parentSocket == "") || !h.AutoSupervisorHookEnabled() {
 		return WakeHook{}, false
 	}
 	h.mu.Lock()
 	selfExec := strings.TrimSpace(h.state.Execution)
 	h.mu.Unlock()
-	if selfExec == "" || strings.EqualFold(parentExec, selfExec) {
+	if selfExec == "" || (parentExec != "" && strings.EqualFold(parentExec, selfExec)) {
 		return WakeHook{}, false
 	}
-	hookID := fmt.Sprintf("sup-%s-%s", parentExec, selfExec)
+	supLabel := parentExec
+	if supLabel == "" {
+		supLabel = "supervisor"
+	}
+	hookID := fmt.Sprintf("sup-%s-%s", supLabel, selfExec)
 	for _, existing := range h.ListWakeHooks() {
-		if existing.ID == hookID || (existing.TargetExecution == parentExec && !existing.Once && existing.matchesEvent(WakeEventInterventionNeeded)) {
+		if existing.ID == hookID || (parentExec != "" && existing.TargetExecution == parentExec && !existing.Once && existing.matchesEvent(WakeEventInterventionNeeded)) {
 			return existing, false
 		}
 	}
@@ -307,6 +325,7 @@ func (h *Host) EnsureAutoSupervisorHook(parentExec string) (WakeHook, bool) {
 		ID:              hookID,
 		Events:          DefaultSupervisorWakeEvents(),
 		TargetExecution: parentExec,
+		TargetSocket:    parentSocket,
 		Once:            false,
 	})
 	if err != nil {
@@ -328,7 +347,7 @@ func (h *Host) AddWakeHook(hook WakeHook) (WakeHook, error) {
 	if hook.ID == "" {
 		hook.ID = fmt.Sprintf("wh-%d", time.Now().UnixNano())
 	}
-	if hook.TargetExecution == "" && hook.TmuxSession == "" && hook.Command == "" {
+	if hook.TargetExecution == "" && strings.TrimSpace(hook.TargetSocket) == "" && hook.TmuxSession == "" && hook.Command == "" {
 		return WakeHook{}, errors.New("invalid_wake_hook_target")
 	}
 	next := cloneState(h.state)
@@ -458,7 +477,7 @@ func (h *Host) FireWakeHooks(ctx context.Context, event, triggerKey, detail stri
 				msg = fmt.Sprintf("%s\n[Sanctuary %s] session=%s %s", msg, event, execID, detail)
 			}
 			var errs []string
-			if wh.TargetExecution != "" {
+			if wh.TargetExecution != "" || strings.TrimSpace(wh.TargetSocket) != "" {
 				homeDir := ""
 				if h.cfg.StateDir != "" {
 					homeDir = filepath.Dir(filepath.Dir(h.cfg.StateDir))

@@ -219,17 +219,20 @@ func serve(args []string, withRunner bool) int {
 	}
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	var cfg sessionhost.Config
-	var homeDir, socket, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor, interactiveBackend, interactiveCmd, scrollMode, detachKey string
+	var homeDir, socket, socketGroup, socketModeStr, adapter, inputState, workspace, nativeRelease, codexPolicy, planPath, stopSignal, listenAddr, supervisor, supervisorSocket, interactiveBackend, interactiveCmd, scrollMode, detachKey string
 	var runnerPID, scrollbackLines int
 	var autoSupHook, detach, fresh bool
 	defaultSupervisor := executionFromEnv()
 	flags.StringVar(&homeDir, "home", "", "sanctuary home directory (defaults to ~/.haligward/sanctuary, or an existing ~/.archon/sanctuary)")
 	flags.StringVar(&socket, "socket", "", "absolute private host socket")
+	flags.StringVar(&socketGroup, "socket-group", "", "optional POSIX group name for opt-in cross-UID 0660 host.sock (e.g. haligward-ipc; default empty keeps 0600 same-UID)")
+	flags.StringVar(&socketModeStr, "socket-mode", "", "optional octal Unix socket mode: 0600 (default) or 0660 (requires --socket-group)")
 	flags.StringVar(&cfg.Socket, "runner", "", "absolute runner socket")
 	flags.StringVar(&cfg.StateDir, "state", "", "absolute private state directory")
 	flags.StringVar(&cfg.Execution, "execution", "", "execution identifier")
 	flags.StringVar(&cfg.Execution, "session", "", "alias for --execution")
 	flags.StringVar(&supervisor, "supervisor", defaultSupervisor, "parent supervisor execution ID for auto-attached repeatable WakeHook (defaults to caller HALIGWARD_SESSION_EXECUTION)")
+	flags.StringVar(&supervisorSocket, "supervisor-socket", "", "optional absolute supervisor host.sock path for cross-UID auto-attached WakeHook")
 	flags.BoolVar(&autoSupHook, "auto-supervisor-hook", true, "automatically attach repeatable supervisor WakeHook on startup when --supervisor / parent HALIGWARD_SESSION_EXECUTION is present")
 	flags.BoolVar(&detach, "detach", false, "detach session-host into a background setsid daemon and wait until host.sock is ready")
 	flags.BoolVar(&fresh, "fresh", false, "remove stale state.json/host.lock/sockets in session directory before starting")
@@ -312,6 +315,14 @@ func serve(args []string, withRunner bool) int {
 			workspace = cwd
 		}
 	}
+	socketMode, smodeErr := localipc.ParseSocketMode(socketModeStr)
+	if smodeErr != nil {
+		fail(smodeErr.Error(), 2)
+	}
+	socketGroup = strings.TrimSpace(socketGroup)
+	if socketMode == 0o660 && socketGroup == "" {
+		fail("socket_group_required", 2)
+	}
 	if cfg.Execution != "" && (socket == "" || cfg.Socket == "" || cfg.StateDir == "") {
 		paths := sessionhost.ResolveSessionPaths(homeDir, cfg.Execution, cfg.StateDir, cfg.Socket, socket)
 		_ = os.MkdirAll(paths.SessionDir, 0700)
@@ -319,9 +330,21 @@ func serve(args []string, withRunner bool) int {
 		cfg.Socket = paths.RunnerSocket
 		cfg.StateDir = paths.StateDir
 	}
-	if fresh && cfg.StateDir != "" {
-		for _, f := range []string{"state.json", "host.lock", "host.sock", "runner.sock"} {
-			_ = os.Remove(filepath.Join(cfg.StateDir, f))
+	if socket != "" && socketGroup != "" {
+		if _, derr := localipc.EnsureGroupSocketDir(filepath.Dir(socket), socketGroup); derr != nil {
+			fail(derr.Error(), 1)
+		}
+	}
+	if fresh {
+		if cfg.StateDir != "" {
+			for _, f := range []string{"state.json", "host.lock", "host.sock", "runner.sock"} {
+				_ = os.Remove(filepath.Join(cfg.StateDir, f))
+			}
+		}
+		if socket != "" {
+			if info, err := os.Lstat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
+				_ = os.Remove(socket)
+			}
 		}
 	}
 	if detach && sessionhost.FirstEnv("HALIGWARD_SANCTUARY_DETACHED", "ARCHON_SANCTUARY_DETACHED") != "1" {
@@ -369,7 +392,7 @@ func serve(args []string, withRunner bool) int {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "execution": cfg.Execution, "host_pid": pid, "detached": true, "interactive_backend": resolvedBackend})
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"code": "ok", "execution": cfg.Execution, "host_pid": pid, "detached": true, "interactive_backend": resolvedBackend, "socket": socket})
 		return 0
 	}
 	cfg.Workspace = workspace
@@ -409,9 +432,12 @@ func serve(args []string, withRunner bool) int {
 	if cfg.Adapter != nil {
 		cfg.Adapter = fixtureadapters.Gated{NoticeAdapter: cfg.Adapter, State: sessionhost.InputState(inputState)}
 	}
-	listener, err := localipc.Listen(socket)
+	listener, listenACL, err := localipc.ListenWithOptions(socket, localipc.ListenOptions{
+		SocketGroup: socketGroup,
+		SocketMode:  socketMode,
+	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "host_control_unavailable")
+		fmt.Fprintln(os.Stderr, "host_control_unavailable: "+err.Error())
 		return 1
 	}
 	defer listener.Close()
@@ -524,8 +550,8 @@ func serve(args []string, withRunner bool) int {
 	} else if runnerPID > 0 {
 		host.SetRunnerPID(runnerPID)
 	}
-	if autoSupHook && strings.TrimSpace(supervisor) != "" {
-		host.EnsureAutoSupervisorHook(supervisor)
+	if autoSupHook && (strings.TrimSpace(supervisor) != "" || strings.TrimSpace(supervisorSocket) != "") {
+		host.EnsureAutoSupervisorHookWithSocket(supervisor, supervisorSocket)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -584,7 +610,7 @@ func serve(args []string, withRunner bool) int {
 			go func() { _ = sessionhost.ServeTLS(ctx, tcpLn, host, authPath, cfg.IOTimeout) }()
 		}
 	}
-	if err := sessionhost.ServeListener(ctx, listener, host, cfg.IOTimeout); err != nil {
+	if err := sessionhost.ServeListenerWithACL(ctx, listener, host, cfg.IOTimeout, listenACL); err != nil {
 		fmt.Fprintln(os.Stderr, "host_control_unavailable")
 		return 1
 	}
