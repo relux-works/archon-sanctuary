@@ -3,8 +3,8 @@
 > Generated directly from published Axiloom `knowledge` nodes (`accepted`, `superseded`, `deprecated`, `retired`). Do not hand-edit; refresh via `axiloom spec sync --commit`.
 
 - **Project:** `Haligward Sanctuary` (`proj_pg3qxlk52nvedglyx4mlqix3di`)
-- **Board Sequence (`board_seq`):** `422`
-- **Published Nodes:** `17` (`23` epistemic edges)
+- **Board Sequence (`board_seq`):** `424`
+- **Published Nodes:** `18` (`24` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
 ## Table of Contents & Status
@@ -28,3 +28,4 @@
 | [CONF-003](./specs/CONF-003.md) | `conformance` | `accepted` | `supported` | r2 (`rev_hohosraeexjlmgzq4hk62flna4`) | CONF-003: Host-Runner Core, Debug-Attach, Supervision, Unstuck & WakeHook Conformance Suite (SPEC-001, SPEC-003, SPEC-004) |
 | [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `supported` | r2 (`rev_umdhbqwjn6uwrbh65s2pugp3xa`) | CONF-004: Cross-UID 0660 Socket ACL, LOCAL_PEERCRED & MaxRecords Compaction Conformance Suite (SPEC-008) |
 | [CONF-005](./specs/CONF-005.md) | `conformance` | `accepted` | `supported` | r1 (`rev_coqj3f42gcema25zddnuuiijau`) | CONF-005: SessionHost CLI/UDS Wire Contract & Abstract RuntimeProvider Replaceability Suite (SPEC-009) |
+| [CONF-006](./specs/CONF-006.md) | `conformance` | `accepted` | `supported` | r1 (`rev_tuqywzxyah2mxks3viygpestzq`) | CONF-006: Verified Sanctuary Core FSM & Lean 4.36.0 Kernel Axiom Conformance Suite (SPEC-010) |

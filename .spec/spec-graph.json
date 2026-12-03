@@ -3,19 +3,19 @@
   "project_id": "proj_pg3qxlk52nvedglyx4mlqix3di",
   "project_slug": "haligward-sanctuary",
   "project_name": "Haligward Sanctuary",
-  "board_seq": 422,
+  "board_seq": 424,
   "stats": {
-    "total_nodes": 17,
+    "total_nodes": 18,
     "by_type": {
       "axiom": 1,
-      "conformance": 5,
+      "conformance": 6,
       "registry": 1,
       "spec": 10
     },
     "by_state": {
-      "accepted": 17
+      "accepted": 18
     },
-    "support_edges": 23
+    "support_edges": 24
   },
   "nodes": [
     {
@@ -221,6 +221,18 @@
       "rev_id": "rev_coqj3f42gcema25zddnuuiijau",
       "depth": 3,
       "file": "specs/CONF-005.md"
+    },
+    {
+      "key": "CONF-006",
+      "entity_id": "ent_hlxxtsynuh4hkacek4joqxvuze",
+      "type": "conformance",
+      "title": "CONF-006: Verified Sanctuary Core FSM \u0026 Lean 4.36.0 Kernel Axiom Conformance Suite (SPEC-010)",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_tuqywzxyah2mxks3viygpestzq",
+      "depth": 2,
+      "file": "specs/CONF-006.md"
     }
   ],
   "edges": [
@@ -337,6 +349,11 @@
     {
       "source": "SPEC-009",
       "target": "REG-001",
+      "kind": "supports"
+    },
+    {
+      "source": "SPEC-010",
+      "target": "CONF-006",
       "kind": "supports"
     }
   ]
