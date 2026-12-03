@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "suite_id": "CONF-007",
+  "governing_spec": "SPEC-011",
+  "runner_tool": "TOOL-005",
+  "description": "Thin Rust shell, Go-compat state.json/digest parity, 26-op UDS & TLS 1.3 transport, zero FD-leak --detach, soak (>200 seq), and bidirectional Go<->Rust interop vectors.",
+  "vectors": [
+    {
+      "id": "SHELL-V01",
+      "rule": "HS-RSHELL-002",
+      "kind": "positive",
+      "category": "wire_digest_parity",
+      "description": "Go-exact SHA-256 notice digest matches Go digestNoticeMode for synthetic (including <, >, & HTML escaping) and work-reference modes."
+    },
+    {
+      "id": "SHELL-V02",
+      "rule": "HS-RSHELL-003",
+      "kind": "negative",
+      "category": "store_durability",
+      "description": "Leftover state.pending fails closed with state_update_unknown; non-0700 state dir fails with state_directory_not_private; concurrent flock fails with host_already_active."
+    },
+    {
+      "id": "SHELL-V03",
+      "rule": "HS-RSHELL-004",
+      "kind": "negative",
+      "category": "uds_strict_decode",
+      "description": "Inbound host.sock RPC rejects unknown JSON fields (invalid_frame), >64KiB frames (frame_too_large), unknown op (unsupported_operation), and wrong epoch (stale_session)."
+    },
+    {
+      "id": "SHELL-V04",
+      "rule": "HS-RSHELL-004",
+      "kind": "positive",
+      "category": "wait_two_phase_ack",
+      "description": "Tier-1 wait blocks without starving concurrent status RPCs, wakes on urgent/normal enqueue, ACKs and atomically dequeues; unacked disconnect retains item."
+    },
+    {
+      "id": "SHELL-V05",
+      "rule": "HS-RSHELL-004",
+      "kind": "positive",
+      "category": "tls13_ed25519_mtls",
+      "description": "Remote mode enforces TLS 1.3 mutual Ed25519 authorized_keys, admitting authorized client cert and rejecting unauthorized Ed25519 client cert."
+    },
+    {
+      "id": "SHELL-V06",
+      "rule": "HS-RSHELL-005",
+      "kind": "positive",
+      "category": "detach_zero_fd_leak",
+      "description": "start --detach closes inherited pipe write-end FDs >= 3 (caller immediately receives EOF), scrubs HALIGWARD_SANCTUARY_DETACHED so nested start --detach never hangs, and fails non-zero if child exits before host.sock readiness."
+    },
+    {
+      "id": "SHELL-V07",
+      "rule": "HS-RSHELL-006",
+      "kind": "positive",
+      "category": "stale_socket_reclaim",
+      "description": "Stale host.sock/runner.sock after crash is safely reclaimed after host.lock flock while preserving GoalChain, WakeHooks, Reminders, and monotonic sequence; --fresh refuses while live host holds host.lock."
+    },
+    {
+      "id": "SHELL-V08",
+      "rule": "HS-RSHELL-007",
+      "kind": "positive",
+      "category": "unbounded_seq_soak",
+      "description": "200+ sequential notices enqueue and apply cleanly past legacy 32-record and 128-write ceilings with contiguous monotonic sequences and zero sequence corruption during reminder coalescing."
+    },
+    {
+      "id": "SHELL-V09",
+      "rule": "HS-RSHELL-007",
+      "kind": "positive",
+      "category": "wakehook_and_reminder_scars",
+      "description": "Async WakeHook retry recovers on stale_session without stalling status RPC; once=true hook is retained on delivery failure; repeatable event reminder survives multiple firings; native PTY stop exits daemon cleanly."
+    },
+    {
+      "id": "SHELL-V10",
+      "rule": "HS-RSHELL-009",
+      "kind": "positive",
+      "category": "bidirectional_go_rust_interop",
+      "description": "Live /tmp isolated cross-process interop: Go daemon <-> Rust CLI, Rust daemon <-> Go CLI, and bidirectional state.json handoff/reopen with strict decoding."
+    }
+  ]
+}

@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "suite_id": "CONF-006",
+  "governing_spec": "SPEC-010",
+  "runner_tool": "TOOL-004",
+  "description": "Positive and negative executable FSM conformance vectors and Lean 4 theorem checklist for sanctuary-core.",
+  "lean_required_theorems": [
+    "SanctuaryCore.Proofs.mailbox_seq_strictly_monotonic",
+    "SanctuaryCore.Proofs.mailbox_compaction_zero_loss",
+    "SanctuaryCore.Proofs.fence_delivery_safety",
+    "SanctuaryCore.Proofs.security_stop_and_locked_irreversible",
+    "SanctuaryCore.Proofs.input_state_reconcile_soundness",
+    "SanctuaryCore.Proofs.goal_chain_progress_and_termination",
+    "SanctuaryCore.Proofs.quiescence_guard_soundness",
+    "SanctuaryCore.Proofs.wakehook_dedup_and_once_safety",
+    "SanctuaryCore.Proofs.reminder_due_and_retention_soundness",
+    "SanctuaryCore.Proofs.freeze_unfreeze_fence_roundtrip"
+  ],
+  "vectors": [
+    {
+      "id": "CORE-V01",
+      "rule": "HS-VCORE-002",
+      "kind": "positive",
+      "op": "mailbox_enqueue",
+      "input": { "sequence": 31, "record_count": 31, "applied_count": 31, "max_records": 32, "notification_active": false },
+      "expect": { "ok": true, "next_sequence": 32, "record_count": 32, "evicted": 0 }
+    },
+    {
+      "id": "CORE-V02",
+      "rule": "HS-VCORE-003",
+      "kind": "positive",
+      "op": "mailbox_enqueue",
+      "input": { "sequence": 128, "record_count": 32, "applied_count": 10, "max_records": 32, "notification_active": false },
+      "expect": { "ok": true, "next_sequence": 129, "record_count": 32, "evicted": 1 }
+    },
+    {
+      "id": "CORE-V03",
+      "rule": "HS-VCORE-002",
+      "kind": "negative",
+      "op": "mailbox_enqueue",
+      "input": { "sequence": 18446744073709551615, "record_count": 0, "applied_count": 0, "max_records": 32, "notification_active": false },
+      "expect": { "ok": false, "code": "sequence_exhausted" }
+    },
+    {
+      "id": "CORE-V04",
+      "rule": "HS-VCORE-003",
+      "kind": "negative",
+      "op": "mailbox_enqueue",
+      "input": { "sequence": 32, "record_count": 32, "applied_count": 0, "max_records": 32, "notification_active": false },
+      "expect": { "ok": false, "code": "queue_capacity_exceeded" }
+    },
+    {
+      "id": "CORE-V05",
+      "rule": "HS-VCORE-003",
+      "kind": "negative",
+      "op": "mailbox_enqueue",
+      "input": { "sequence": 32, "record_count": 32, "applied_count": 32, "max_records": 32, "notification_active": true },
+      "expect": { "ok": false, "code": "queue_capacity_exceeded" }
+    },
+    {
+      "id": "CORE-V06",
+      "rule": "HS-VCORE-004",
+      "kind": "positive",
+      "op": "admit_delivery",
+      "input": { "fence": "open", "frozen": false, "stop_requested": false, "security_stopped": false, "input_state": "idle" },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "CORE-V07",
+      "rule": "HS-VCORE-004",
+      "kind": "negative",
+      "op": "admit_delivery",
+      "input": { "fence": "held", "frozen": false, "stop_requested": false, "security_stopped": false, "input_state": "idle" },
+      "expect": { "ok": false, "code": "fence_held" }
+    },
+    {
+      "id": "CORE-V08",
+      "rule": "HS-VCORE-004",
+      "kind": "negative",
+      "op": "admit_delivery",
+      "input": { "fence": "unknown", "frozen": false, "stop_requested": false, "security_stopped": false, "input_state": "idle" },
+      "expect": { "ok": false, "code": "reconciliation_required" }
+    },
+    {
+      "id": "CORE-V09",
+      "rule": "HS-VCORE-004",
+      "kind": "negative",
+      "op": "admit_delivery",
+      "input": { "fence": "open", "frozen": true, "stop_requested": false, "security_stopped": false, "input_state": "idle" },
+      "expect": { "ok": false, "code": "session_frozen" }
+    },
+    {
+      "id": "CORE-V10",
+      "rule": "HS-VCORE-005",
+      "kind": "negative",
+      "op": "reconcile_input_state",
+      "input": { "input_state": "security-stop", "security_stopped": true, "stop_requested": false, "runner_healthy": true },
+      "expect": { "ok": false, "code": "security_stopped" }
+    },
+    {
+      "id": "CORE-V11",
+      "rule": "HS-VCORE-006",
+      "kind": "positive",
+      "op": "reconcile_input_state",
+      "input": { "input_state": "unknown", "security_stopped": false, "stop_requested": false, "runner_healthy": true },
+      "expect": { "ok": true, "input_state": "idle" }
+    },
+    {
+      "id": "CORE-V12",
+      "rule": "HS-VCORE-005",
+      "kind": "negative",
+      "op": "set_access_mode",
+      "input": { "current": "locked", "requested": "local", "global_max": "remote" },
+      "expect": { "ok": false, "code": "locked_access_immutable" }
+    },
+    {
+      "id": "CORE-V13",
+      "rule": "HS-VCORE-007",
+      "kind": "positive",
+      "op": "goal_advance",
+      "input": { "state": "active", "current_index": 0, "step_count": 2, "nudges_sent": 3, "max_nudges": 10, "predicate_ok": true },
+      "expect": { "ok": true, "state": "active", "current_index": 1, "nudges_sent": 0 }
+    },
+    {
+      "id": "CORE-V14",
+      "rule": "HS-VCORE-007",
+      "kind": "positive",
+      "op": "goal_nudge",
+      "input": { "state": "active", "current_index": 0, "step_count": 2, "nudges_sent": 9, "max_nudges": 10, "quiescent": true },
+      "expect": { "ok": true, "state": "exhausted", "nudges_sent": 10, "action": "emit_stalled" }
+    },
+    {
+      "id": "CORE-V15",
+      "rule": "HS-VCORE-008",
+      "kind": "negative",
+      "op": "quiescence",
+      "input": { "input_state": "idle", "background_work": 1, "frozen": false, "elapsed_idle_ms": 5000, "grace_ms": 500 },
+      "expect": { "quiescent": false }
+    },
+    {
+      "id": "CORE-V16",
+      "rule": "HS-VCORE-009",
+      "kind": "positive",
+      "op": "wakehook_settle",
+      "input": { "once": true, "fired_count": 0, "last_trigger_key": 0, "trigger_key": 42, "outcome": "failed" },
+      "expect": { "remove": false, "fired_count": 0 }
+    },
+    {
+      "id": "CORE-V17",
+      "rule": "HS-VCORE-010",
+      "kind": "positive",
+      "op": "reminder_settle",
+      "input": { "once": false, "every_secs": 0, "has_trigger_event": true, "now_ms": 1000, "fired_count": 0, "outcome": "delivered" },
+      "expect": { "ok": true, "remove": false, "fired_count": 1 }
+    },
+    {
+      "id": "CORE-V18",
+      "rule": "HS-VCORE-011",
+      "kind": "positive",
+      "op": "freeze_unfreeze",
+      "input": { "fence": "held", "frozen": false, "security_stopped": false, "stop_requested": false },
+      "expect": { "ok": true, "restored_fence": "held", "frozen_after_unfreeze": false }
+    }
+  ]
+}
