@@ -1,3 +1,6 @@
 .temp/
 .axiloom.json
-
+target/
+bin/
+lean/.lake/
+lean/*.llbc

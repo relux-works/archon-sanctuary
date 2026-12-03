@@ -1,0 +1,5 @@
+schema_version = 1
+timeout_seconds = 300
+proof_dir = "lean"
+proof_source = "lean/SanctuaryCore"
+proof_modules = ["SanctuaryCore.Proofs", "SanctuaryCore.CheckAxioms"]
