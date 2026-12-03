@@ -2,6 +2,7 @@
 
 > **Key:** `SPEC-011` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_x5772yytupegg46oieec4va66m`)
 > **Grounded On:** [AXIOM-001](./AXIOM-001.md)
+> **Supports:** [CONF-007](./CONF-007.md)
 
 # SPEC-011: Thin Rust Shell (`sanctuary-{wire,store,transport,cli,conformance}`), Wire Parity, Zero FD-Leak `--detach` & Bidirectional Go<->Rust Interop
 
