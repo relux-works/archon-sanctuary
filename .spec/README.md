@@ -3,8 +3,8 @@
 > Generated directly from published Axiloom `knowledge` nodes (`accepted`, `superseded`, `deprecated`, `retired`). Do not hand-edit; refresh via `axiloom spec sync --commit`.
 
 - **Project:** `Haligward Sanctuary` (`proj_pg3qxlk52nvedglyx4mlqix3di`)
-- **Board Sequence (`board_seq`):** `420`
-- **Published Nodes:** `16` (`22` epistemic edges)
+- **Board Sequence (`board_seq`):** `422`
+- **Published Nodes:** `17` (`23` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
 ## Table of Contents & Status
@@ -21,6 +21,7 @@
 | [SPEC-008](./specs/SPEC-008.md) | `spec` | `accepted` | `supported` | r1 (`rev_re7dvnd7t7n2o3fqjt5cdlymcu`) | SPEC-008: Cross-UID 0660 Group Socket ACL, Kernel LOCAL_PEERCRED Verification & MaxRecords Applied-Record Compaction |
 | [SPEC-009](./specs/SPEC-009.md) | `spec` | `accepted` | `supported` | r1 (`rev_4am4odoozwkr4wdtvrncxlvnze`) | SPEC-009: SessionHost CLI & UDS Wire Contract and Abstract RuntimeProvider Consumer Boundary |
 | [SPEC-010](./specs/SPEC-010.md) | `spec` | `accepted` | `supported` | r1 (`rev_wiql2tq2cotqyqfeebehaj56sq`) | SPEC-010: Verified Sanctuary Protocol Core (Rust Edition 2024 #![no_std] + Lean 4.36.0 Formal Proofs) |
+| [SPEC-011](./specs/SPEC-011.md) | `spec` | `accepted` | `supported` | r1 (`rev_x5772yytupegg46oieec4va66m`) | SPEC-011: Thin Rust Shell (sanctuary-{wire,store,transport,cli,conformance}), Wire Parity, Zero FD-Leak --detach & Bidirectional Go<->Rust Interop |
 | [REG-001](./specs/REG-001.md) | `registry` | `accepted` | `supported` | r1 (`rev_pe3it4k5ptqvpge5w4era4r7cq`) | REG-001: Haligward Sanctuary Closed FSM, UDS Operation & Refusal Code Registry |
 | [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r3 (`rev_igayzdm2j25h6nzzfwxz5h5v7m`) | CONF-001: SPEC-005 Two-Tier Delivery, Preemption, Large-Payload Framing & WakeHook Conformance Suite |
 | [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `supported` | r4 (`rev_57fjs4rxzum574kbjgteekj3sq`) | CONF-002: SPEC-006 InteractiveBackend, Native PTY Multiplexer, Streaming Attach & Feature Toggle Conformance Suite |

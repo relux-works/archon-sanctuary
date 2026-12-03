@@ -3,19 +3,19 @@
   "project_id": "proj_pg3qxlk52nvedglyx4mlqix3di",
   "project_slug": "haligward-sanctuary",
   "project_name": "Haligward Sanctuary",
-  "board_seq": 420,
+  "board_seq": 422,
   "stats": {
-    "total_nodes": 16,
+    "total_nodes": 17,
     "by_type": {
       "axiom": 1,
       "conformance": 5,
       "registry": 1,
-      "spec": 9
+      "spec": 10
     },
     "by_state": {
-      "accepted": 16
+      "accepted": 17
     },
-    "support_edges": 22
+    "support_edges": 23
   },
   "nodes": [
     {
@@ -139,6 +139,18 @@
       "file": "specs/SPEC-010.md"
     },
     {
+      "key": "SPEC-011",
+      "entity_id": "ent_e3lvv3o6vfq5bhbsv347j56xmu",
+      "type": "spec",
+      "title": "SPEC-011: Thin Rust Shell (sanctuary-{wire,store,transport,cli,conformance}), Wire Parity, Zero FD-Leak --detach \u0026 Bidirectional Go\u003c-\u003eRust Interop",
+      "state": "accepted",
+      "support_state": "supported",
+      "rev_no": 1,
+      "rev_id": "rev_x5772yytupegg46oieec4va66m",
+      "depth": 1,
+      "file": "specs/SPEC-011.md"
+    },
+    {
       "key": "REG-001",
       "entity_id": "ent_z2hwknqsw2tns6fl53onzs5lii",
       "type": "registry",
@@ -245,6 +257,11 @@
     {
       "source": "AXIOM-001",
       "target": "SPEC-010",
+      "kind": "supports"
+    },
+    {
+      "source": "AXIOM-001",
+      "target": "SPEC-011",
       "kind": "supports"
     },
     {
