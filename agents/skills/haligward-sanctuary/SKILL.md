@@ -69,10 +69,13 @@ haligward-sanctuary rules list | add | test
 haligward-sanctuary start --execution <id> --mode interactive --interactive-backend native --cmd "zsh" --workspace . --detach
 haligward-sanctuary goal set|status|advance|complete|clear
 haligward-sanctuary hooks add|subscribe-supervisor|list|remove|clear
-haligward-sanctuary reminders add|list|remove|clear
+haligward-sanctuary reminders add --execution <id> --id <id> [--every 4h|--after 15m|--on quiescent] --prompt "<message>"
+haligward-sanctuary reminders list|remove|clear --execution <id>
 haligward-sanctuary model set|status|revert
 haligward-sanctuary freeze|unfreeze --all [--except <id>] | --execution <id>
 ```
+
+- **Sanctuary Reminders Over Harness-Local Crons:** Always attach recurring or delayed agent/RSI schedules (`--every 4h`, `--after 15m`, `--on quiescent`) directly to the target execution via `haligward-sanctuary reminders add` so they persist across restarts, respect `freeze --all`, and remain harness-neutral — NEVER use harness-local `schedule`/cron tools when Sanctuary is present.
 
 ## 6. Native PTY UX
 
