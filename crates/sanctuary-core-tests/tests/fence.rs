@@ -79,7 +79,7 @@ fn security_stop_is_irreversible() {
     assert_eq!(reconcile_input_state(s, true, 0), Err(CoreError::SecurityStopped));
     assert_eq!(reconcile_fence(s, true, 0), Err(CoreError::SecurityStopped));
     assert_eq!(set_input_state(s, InputState::Idle), Err(CoreError::SecurityStopped));
-    assert_eq!(release_fence(hold_fence(s)), Err(CoreError::SecurityStopped));
+    assert_eq!(hold_fence(s).and_then(release_fence), Err(CoreError::SecurityStopped));
     let thawed = freeze_session(s).and_then(unfreeze_session);
     assert_eq!(thawed.map(|t| (t.security_stopped, t.input_state)), Ok((true, InputState::SecurityStop)));
 }
@@ -135,14 +135,15 @@ fn unknown_fence_recovers_only_via_reconcile() {
     let frozen = SessionGuardState { frozen: true, ..s };
     assert_eq!(reconcile_fence(frozen, true, 0), Err(CoreError::SessionFrozen));
     assert_eq!(reconcile_fence(s, true, 0).map(|s| s.fence), Ok(Fence::Open));
-    assert_eq!(release_fence(hold_fence(open_idle())).map(|s| s.fence), Ok(Fence::Open));
+    assert_eq!(hold_fence(open_idle()).and_then(release_fence).map(|s| s.fence), Ok(Fence::Open));
 }
 
 // Claim: freeze saves the fence and unfreeze restores it; double freeze / unfreeze refuse;
 // a fence change while frozen is the one restored.
 #[test]
 fn freeze_unfreeze_round_trip() {
-    let held = hold_fence(open_idle());
+    let held = SessionGuardState { fence: Fence::Held, ..open_idle() };
+    assert_eq!(hold_fence(open_idle()), Ok(held));
     let frozen = freeze_session(held);
     assert_eq!(frozen.map(|f| (f.frozen, f.pre_freeze_fence)), Ok((true, Fence::Held)));
     assert_eq!(frozen.and_then(freeze_session), Err(CoreError::AlreadyFrozen));
@@ -157,7 +158,9 @@ fn freeze_unfreeze_round_trip() {
 #[test]
 fn apply_guard_command_dispatch() {
     let s = open_idle();
-    assert_eq!(apply_guard_command(s, GuardCommand::HoldFence), Ok(hold_fence(s)));
+    assert_eq!(apply_guard_command(s, GuardCommand::HoldFence), hold_fence(s));
+    let unknown = mark_fence_unknown(s);
+    assert_eq!(apply_guard_command(unknown, GuardCommand::HoldFence), Err(CoreError::ReconciliationRequired));
     assert_eq!(apply_guard_command(s, GuardCommand::MarkFenceUnknown), Ok(mark_fence_unknown(s)));
     assert_eq!(apply_guard_command(s, GuardCommand::ReleaseFence), release_fence(s));
     assert_eq!(apply_guard_command(s, GuardCommand::TriggerSecurityStop), Ok(trigger_security_stop(s)));
@@ -174,4 +177,52 @@ fn apply_guard_command_dispatch() {
     );
     assert_eq!(apply_guard_command(s, GuardCommand::Freeze), freeze_session(s));
     assert_eq!(apply_guard_command(s, GuardCommand::Unfreeze), Err(CoreError::NotFrozen));
+}
+
+// Claim (regression for the `Unknown -> Held -> Open` reconciliation bypass): `hold_fence` refuses
+// an `Unknown` fence with `ReconciliationRequired`, also while frozen and also when only the saved
+// pre-freeze fence is `Unknown`, so `mark_fence_unknown -> hold_fence -> release_fence` never
+// opens the fence and the state stays `Unknown` until `reconcile_fence` succeeds.
+#[test]
+fn hold_fence_refuses_unknown_fence() {
+    let unknown = mark_fence_unknown(open_idle());
+    assert_eq!(hold_fence(unknown), Err(CoreError::ReconciliationRequired));
+    assert_eq!(hold_fence(unknown).and_then(release_fence), Err(CoreError::ReconciliationRequired));
+    assert_eq!(release_fence(unknown), Err(CoreError::ReconciliationRequired));
+    assert_eq!(admit_delivery(unknown), Err(CoreError::ReconciliationRequired));
+
+    // Frozen with an `Unknown` fence (reachable: freeze then mark unknown, or mark then freeze).
+    let frozen_unknown = freeze_session(open_idle()).map(mark_fence_unknown);
+    assert_eq!(frozen_unknown.and_then(hold_fence), Err(CoreError::ReconciliationRequired));
+    let unknown_then_frozen = freeze_session(unknown);
+    assert_eq!(unknown_then_frozen.and_then(hold_fence), Err(CoreError::ReconciliationRequired));
+    assert_eq!(
+        unknown_then_frozen.and_then(unfreeze_session).and_then(hold_fence),
+        Err(CoreError::ReconciliationRequired)
+    );
+
+    // Frozen with a `Held` fence but an `Unknown` saved fence (only constructible directly).
+    let saved_unknown = SessionGuardState {
+        fence: Fence::Held,
+        pre_freeze_fence: Fence::Unknown,
+        frozen: true,
+        ..open_idle()
+    };
+    assert_eq!(hold_fence(saved_unknown), Err(CoreError::ReconciliationRequired));
+    // The saved fence is irrelevant once unfrozen (freeze overwrites it).
+    let stale_saved = SessionGuardState { frozen: false, ..saved_unknown };
+    assert_eq!(hold_fence(stale_saved).map(|s| s.fence), Ok(Fence::Held));
+
+    // Positive controls: known fences hold, frozen holds update the saved fence, and a healthy
+    // reconciliation is the one route back to a holdable fence.
+    assert_eq!(hold_fence(open_idle()).map(|s| s.fence), Ok(Fence::Held));
+    let held = SessionGuardState { fence: Fence::Held, ..open_idle() };
+    assert_eq!(hold_fence(held), Ok(held));
+    let frozen_open = freeze_session(open_idle());
+    assert_eq!(
+        frozen_open.and_then(hold_fence).map(|s| (s.fence, s.pre_freeze_fence, s.frozen)),
+        Ok((Fence::Held, Fence::Held, true))
+    );
+    let reconciled = reconcile_fence(unknown, true, 0);
+    assert_eq!(reconciled.and_then(hold_fence).map(|s| s.fence), Ok(Fence::Held));
 }

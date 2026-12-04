@@ -51,7 +51,7 @@ inductive types.Fence where
 | Unknown : types.Fence
 
 /-- [sanctuary_core::fence::SessionGuardState]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 9:0-18:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 26:0-35:1
     Visibility: public -/
 structure fence.SessionGuardState where
   fence : types.Fence
@@ -63,14 +63,14 @@ structure fence.SessionGuardState where
   security_stopped : Bool
 
 /-- [sanctuary_core::fence::{impl core::clone::Clone for sanctuary_core::fence::SessionGuardState}::clone]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 8:9-8:14
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 25:9-25:14
     Visibility: public -/
 def fence.SessionGuardState.Insts.CoreCloneClone.clone
   (self : fence.SessionGuardState) : Result fence.SessionGuardState := do
   ok self
 
 /-- Trait implementation: [sanctuary_core::fence::{impl core::clone::Clone for sanctuary_core::fence::SessionGuardState}]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 8:9-8:14 -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 25:9-25:14 -/
 @[reducible]
 def fence.SessionGuardState.Insts.CoreCloneClone : core.clone.Clone
   fence.SessionGuardState := {
@@ -78,7 +78,7 @@ def fence.SessionGuardState.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [sanctuary_core::fence::{impl core::marker::Copy for sanctuary_core::fence::SessionGuardState}]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 8:16-8:20 -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 25:16-25:20 -/
 @[reducible]
 def fence.SessionGuardState.Insts.CoreMarkerCopy : core.marker.Copy
   fence.SessionGuardState := {
@@ -86,7 +86,7 @@ def fence.SessionGuardState.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [sanctuary_core::fence::GuardCommand]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 23:0-35:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 40:0-52:1
     Visibility: public -/
 @[discriminant isize]
 inductive fence.GuardCommand where
@@ -103,14 +103,14 @@ inductive fence.GuardCommand where
 | Unfreeze : fence.GuardCommand
 
 /-- [sanctuary_core::fence::{impl core::clone::Clone for sanctuary_core::fence::GuardCommand}::clone]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 22:9-22:14
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 39:9-39:14
     Visibility: public -/
 def fence.GuardCommand.Insts.CoreCloneClone.clone
   (self : fence.GuardCommand) : Result fence.GuardCommand := do
   ok self
 
 /-- Trait implementation: [sanctuary_core::fence::{impl core::clone::Clone for sanctuary_core::fence::GuardCommand}]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 22:9-22:14 -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 39:9-39:14 -/
 @[reducible]
 def fence.GuardCommand.Insts.CoreCloneClone : core.clone.Clone
   fence.GuardCommand := {
@@ -118,7 +118,7 @@ def fence.GuardCommand.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [sanctuary_core::fence::{impl core::marker::Copy for sanctuary_core::fence::GuardCommand}]
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 22:16-22:20 -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 39:16-39:20 -/
 @[reducible]
 def fence.GuardCommand.Insts.CoreMarkerCopy : core.marker.Copy
   fence.GuardCommand := {
@@ -126,7 +126,7 @@ def fence.GuardCommand.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [sanctuary_core::fence::is_security_latched]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 38:0-40:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 55:0-57:1
     Visibility: public -/
 def fence.is_security_latched
   (state : fence.SessionGuardState) : Result Bool := do
@@ -168,7 +168,7 @@ inductive types.CoreError where
 | RunnerUnhealthy : types.CoreError
 
 /-- [sanctuary_core::fence::check_not_security_stopped]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 43:0-49:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 60:0-66:1
     Visibility: public -/
 def fence.check_not_security_stopped
   (state : fence.SessionGuardState) :
@@ -180,7 +180,7 @@ def fence.check_not_security_stopped
   else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::fence::check_not_stop_requested]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 52:0-58:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 69:0-75:1
     Visibility: public -/
 def fence.check_not_stop_requested
   (state : fence.SessionGuardState) :
@@ -191,7 +191,7 @@ def fence.check_not_stop_requested
   else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::fence::check_not_frozen]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 61:0-67:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 78:0-84:1
     Visibility: public -/
 def fence.check_not_frozen
   (state : fence.SessionGuardState) :
@@ -202,7 +202,7 @@ def fence.check_not_frozen
   else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::fence::check_fence_open]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 70:0-76:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 87:0-93:1
     Visibility: public -/
 def fence.check_fence_open
   (current : types.Fence) :
@@ -215,7 +215,7 @@ def fence.check_fence_open
     ok (core.result.Result.Err types.CoreError.ReconciliationRequired)
 
 /-- [sanctuary_core::fence::check_input_idle]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 79:0-84:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 96:0-101:1
     Visibility: public -/
 def fence.check_input_idle
   (input_state : types.InputState) :
@@ -235,7 +235,7 @@ def fence.check_input_idle
     ok (core.result.Result.Err types.CoreError.InputIneligible)
 
 /-- [sanctuary_core::fence::admit_delivery]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 91:0-97:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 108:0-114:1
     Visibility: public -/
 def fence.admit_delivery
   (state : fence.SessionGuardState) :
@@ -272,8 +272,7 @@ def fence.admit_delivery
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::with_fence]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 101:0-116:1
-    Visibility: public -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 119:0-134:1 -/
 def fence.with_fence
   (state : fence.SessionGuardState) (next_fence : types.Fence) :
   Result fence.SessionGuardState
@@ -282,22 +281,64 @@ def fence.with_fence
   then ok { state with fence := next_fence, pre_freeze_fence := next_fence }
   else ok { state with fence := next_fence }
 
+/-- [sanctuary_core::fence::check_fence_known]:
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 137:0-142:1
+    Visibility: public -/
+def fence.check_fence_known
+  (current : types.Fence) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  match current with
+  | types.Fence.Open => ok (core.result.Result.Ok ())
+  | types.Fence.Held => ok (core.result.Result.Ok ())
+  | types.Fence.Unknown =>
+    ok (core.result.Result.Err types.CoreError.ReconciliationRequired)
+
+/-- [sanctuary_core::fence::check_saved_fence_known]:
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 145:0-151:1
+    Visibility: public -/
+def fence.check_saved_fence_known
+  (state : fence.SessionGuardState) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if state.frozen
+  then fence.check_fence_known state.pre_freeze_fence
+  else ok (core.result.Result.Ok ())
+
 /-- [sanctuary_core::fence::hold_fence]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 119:0-121:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 158:0-162:1
     Visibility: public -/
 def fence.hold_fence
-  (state : fence.SessionGuardState) : Result fence.SessionGuardState := do
-  fence.with_fence state types.Fence.Held
+  (state : fence.SessionGuardState) :
+  Result (core.result.Result fence.SessionGuardState types.CoreError)
+  := do
+  let r ← fence.check_fence_known state.fence
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let r1 ← fence.check_saved_fence_known state
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let sgs ← fence.with_fence state types.Fence.Held
+      ok (core.result.Result.Ok sgs)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        fence.SessionGuardState (core.convert.FromSame types.CoreError)
+        residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::mark_fence_unknown]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 124:0-126:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 165:0-167:1
     Visibility: public -/
 def fence.mark_fence_unknown
   (state : fence.SessionGuardState) : Result fence.SessionGuardState := do
   fence.with_fence state types.Fence.Unknown
 
 /-- [sanctuary_core::fence::release_fence]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 132:0-139:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 173:0-180:1
     Visibility: public -/
 def fence.release_fence
   (state : fence.SessionGuardState) :
@@ -329,7 +370,7 @@ def fence.release_fence
       fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::trigger_security_stop]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 142:0-152:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 183:0-193:1
     Visibility: public -/
 def fence.trigger_security_stop
   (state : fence.SessionGuardState) : Result fence.SessionGuardState := do
@@ -341,14 +382,14 @@ def fence.trigger_security_stop
     }
 
 /-- [sanctuary_core::fence::request_stop]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 155:0-165:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 196:0-206:1
     Visibility: public -/
 def fence.request_stop
   (state : fence.SessionGuardState) : Result fence.SessionGuardState := do
   ok { state with stop_requested := true }
 
 /-- [sanctuary_core::fence::check_not_unknown_to_idle]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 169:0-174:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 210:0-215:1
     Visibility: public -/
 def fence.check_not_unknown_to_idle
   (current : types.InputState) (next : types.InputState) :
@@ -371,8 +412,7 @@ def fence.check_not_unknown_to_idle
   | types.InputState.SecurityStop => ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::fence::with_input_state]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 189:0-202:1
-    Visibility: public -/
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 231:0-244:1 -/
 def fence.with_input_state
   (state : fence.SessionGuardState) (next : types.InputState) :
   Result fence.SessionGuardState
@@ -391,7 +431,7 @@ def fence.with_input_state
   | types.InputState.SecurityStop => fence.trigger_security_stop state
 
 /-- [sanctuary_core::fence::set_input_state]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 179:0-186:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 220:0-227:1
     Visibility: public -/
 def fence.set_input_state
   (state : fence.SessionGuardState) (next : types.InputState) :
@@ -416,7 +456,7 @@ def fence.set_input_state
       fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::check_runner_healthy]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 206:0-214:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 248:0-256:1
     Visibility: public -/
 def fence.check_runner_healthy
   (runner_healthy : Bool) (in_flight_unknown : Std.U32) :
@@ -430,7 +470,7 @@ def fence.check_runner_healthy
   else ok (core.result.Result.Err types.CoreError.RunnerUnhealthy)
 
 /-- [sanctuary_core::fence::check_reconcile_allowed]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 217:0-225:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 259:0-267:1
     Visibility: public -/
 def fence.check_reconcile_allowed
   (state : fence.SessionGuardState) (runner_healthy : Bool)
@@ -454,7 +494,7 @@ def fence.check_reconcile_allowed
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::reconcile_input_state]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 229:0-248:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 271:0-290:1
     Visibility: public -/
 def fence.reconcile_input_state
   (state : fence.SessionGuardState) (runner_healthy : Bool)
@@ -480,7 +520,7 @@ def fence.reconcile_input_state
       fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::reconcile_fence]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 252:0-263:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 294:0-305:1
     Visibility: public -/
 def fence.reconcile_fence
   (state : fence.SessionGuardState) (runner_healthy : Bool)
@@ -511,7 +551,7 @@ def fence.reconcile_fence
       fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::check_locked_immutable]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 266:0-272:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 308:0-314:1
     Visibility: public -/
 def fence.check_locked_immutable
   (current : types.AccessMode) (requested : types.AccessMode) :
@@ -538,7 +578,7 @@ def types.access_rank (mode : types.AccessMode) : Result Std.U8 := do
   | types.AccessMode.Remote => ok 3#u8
 
 /-- [sanctuary_core::fence::check_access_ceiling]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 275:0-281:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 317:0-323:1
     Visibility: public -/
 def fence.check_access_ceiling
   (requested : types.AccessMode) (global_max : types.AccessMode) :
@@ -551,7 +591,7 @@ def fence.check_access_ceiling
   else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::fence::set_access_mode]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 284:0-300:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 326:0-342:1
     Visibility: public -/
 def fence.set_access_mode
   (state : fence.SessionGuardState) (requested : types.AccessMode)
@@ -576,7 +616,7 @@ def fence.set_access_mode
       fence.SessionGuardState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::fence::freeze_session]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 303:0-316:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 345:0-358:1
     Visibility: public -/
 def fence.freeze_session
   (state : fence.SessionGuardState) :
@@ -589,7 +629,7 @@ def fence.freeze_session
       { state with pre_freeze_fence := state.fence, frozen := true })
 
 /-- [sanctuary_core::fence::unfreeze_session]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 319:0-332:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 361:0-374:1
     Visibility: public -/
 def fence.unfreeze_session
   (state : fence.SessionGuardState) :
@@ -602,16 +642,14 @@ def fence.unfreeze_session
   else ok (core.result.Result.Err types.CoreError.NotFrozen)
 
 /-- [sanctuary_core::fence::apply_guard_command]:
-    Source: 'crates/sanctuary-core/src/fence.rs', lines 346:0-369:1
+    Source: 'crates/sanctuary-core/src/fence.rs', lines 388:0-411:1
     Visibility: public -/
 def fence.apply_guard_command
   (state : fence.SessionGuardState) (command : fence.GuardCommand) :
   Result (core.result.Result fence.SessionGuardState types.CoreError)
   := do
   match command with
-  | fence.GuardCommand.HoldFence =>
-    let sgs ← fence.hold_fence state
-    ok (core.result.Result.Ok sgs)
+  | fence.GuardCommand.HoldFence => fence.hold_fence state
   | fence.GuardCommand.ReleaseFence => fence.release_fence state
   | fence.GuardCommand.MarkFenceUnknown =>
     let sgs ← fence.mark_fence_unknown state
@@ -1390,7 +1428,7 @@ def mailbox.mark_applied
       mailbox.MailboxState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::reminders::ReminderState]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 12:0-25:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 19:0-32:1
     Visibility: public -/
 structure reminders.ReminderState where
   enabled : Bool
@@ -1402,14 +1440,14 @@ structure reminders.ReminderState where
   fired_count : Std.U32
 
 /-- [sanctuary_core::reminders::{impl core::clone::Clone for sanctuary_core::reminders::ReminderState}::clone]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 11:9-11:14
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 18:9-18:14
     Visibility: public -/
 def reminders.ReminderState.Insts.CoreCloneClone.clone
   (self : reminders.ReminderState) : Result reminders.ReminderState := do
   ok self
 
 /-- Trait implementation: [sanctuary_core::reminders::{impl core::clone::Clone for sanctuary_core::reminders::ReminderState}]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 11:9-11:14 -/
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 18:9-18:14 -/
 @[reducible]
 def reminders.ReminderState.Insts.CoreCloneClone : core.clone.Clone
   reminders.ReminderState := {
@@ -1417,7 +1455,7 @@ def reminders.ReminderState.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [sanctuary_core::reminders::{impl core::marker::Copy for sanctuary_core::reminders::ReminderState}]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 11:16-11:20 -/
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 18:16-18:20 -/
 @[reducible]
 def reminders.ReminderState.Insts.CoreMarkerCopy : core.marker.Copy
   reminders.ReminderState := {
@@ -1425,14 +1463,14 @@ def reminders.ReminderState.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [sanctuary_core::reminders::ReminderSettleOutcome]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 30:0-33:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 37:0-40:1
     Visibility: public -/
 structure reminders.ReminderSettleOutcome where
   state : reminders.ReminderState
   remove : Bool
 
 /-- [sanctuary_core::reminders::{impl core::clone::Clone for sanctuary_core::reminders::ReminderSettleOutcome}::clone]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 29:9-29:14
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 36:9-36:14
     Visibility: public -/
 def reminders.ReminderSettleOutcome.Insts.CoreCloneClone.clone
   (self : reminders.ReminderSettleOutcome) :
@@ -1441,7 +1479,7 @@ def reminders.ReminderSettleOutcome.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [sanctuary_core::reminders::{impl core::clone::Clone for sanctuary_core::reminders::ReminderSettleOutcome}]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 29:9-29:14 -/
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 36:9-36:14 -/
 @[reducible]
 def reminders.ReminderSettleOutcome.Insts.CoreCloneClone : core.clone.Clone
   reminders.ReminderSettleOutcome := {
@@ -1449,7 +1487,7 @@ def reminders.ReminderSettleOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [sanctuary_core::reminders::{impl core::marker::Copy for sanctuary_core::reminders::ReminderSettleOutcome}]
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 29:16-29:20 -/
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 36:16-36:20 -/
 @[reducible]
 def reminders.ReminderSettleOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   reminders.ReminderSettleOutcome := {
@@ -1457,7 +1495,7 @@ def reminders.ReminderSettleOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [sanctuary_core::reminders::is_timed_reminder]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 36:0-38:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 43:0-45:1
     Visibility: public -/
 def reminders.is_timed_reminder
   (reminder : reminders.ReminderState) : Result Bool := do
@@ -1466,7 +1504,7 @@ def reminders.is_timed_reminder
   else ok (reminder.after_secs > 0#u64)
 
 /-- [sanctuary_core::reminders::is_event_reminder]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 41:0-43:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 48:0-50:1
     Visibility: public -/
 def reminders.is_event_reminder
   (reminder : reminders.ReminderState) : Result Bool := do
@@ -1479,7 +1517,7 @@ def reminders.is_event_reminder
 def types.MAX_REMINDER_SECS : Std.U64 := 18446744073709551#u64
 
 /-- [sanctuary_core::reminders::check_secs_in_range]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 46:0-52:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 53:0-59:1
     Visibility: public -/
 def reminders.check_secs_in_range
   (secs : Std.U64) : Result (core.result.Result Unit types.CoreError) := do
@@ -1494,7 +1532,7 @@ def reminders.check_secs_in_range
 def types.WAKE_UNDEFINED_BITS : Std.U32 := 4294967232#u32
 
 /-- [sanctuary_core::reminders::check_trigger_kind]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 56:0-66:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 63:0-73:1
     Visibility: public -/
 def reminders.check_trigger_kind
   (reminder : reminders.ReminderState) :
@@ -1511,7 +1549,7 @@ def reminders.check_trigger_kind
     else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::reminders::validate_reminder_schedule]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 69:0-73:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 76:0-80:1
     Visibility: public -/
 def reminders.validate_reminder_schedule
   (reminder : reminders.ReminderState) :
@@ -1534,7 +1572,7 @@ def reminders.validate_reminder_schedule
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::reminders::check_secs_convertible]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 76:0-82:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 83:0-89:1
     Visibility: public -/
 def reminders.check_secs_convertible
   (secs : Std.U64) : Result (core.result.Result Unit types.CoreError) := do
@@ -1543,7 +1581,7 @@ def reminders.check_secs_convertible
   else ok (core.result.Result.Ok ())
 
 /-- [sanctuary_core::reminders::check_add_room]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 85:0-91:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 92:0-98:1
     Visibility: public -/
 def reminders.check_add_room
   (now_ms : Std.U64) (delta_ms : Std.U64) :
@@ -1560,7 +1598,7 @@ def reminders.check_add_room
 @[global_simps, irreducible] def types.MS_PER_SEC : Std.U64 := 1000#u64
 
 /-- [sanctuary_core::reminders::compute_next_fire_ms]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 100:0-105:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 107:0-112:1
     Visibility: public -/
 def reminders.compute_next_fire_ms
   (now_ms : Std.U64) (secs : Std.U64) :
@@ -1585,7 +1623,7 @@ def reminders.compute_next_fire_ms
       Std.U64 (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::reminders::arm_reminder]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 109:0-129:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 116:0-136:1
     Visibility: public -/
 def reminders.arm_reminder
   (reminder : reminders.ReminderState) (now_ms : Std.U64) :
@@ -1617,7 +1655,7 @@ def reminders.arm_reminder
       reminders.ReminderState (core.convert.FromSame types.CoreError) residual
 
 /-- [sanctuary_core::reminders::reminder_gates_open]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 132:0-134:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 139:0-141:1
     Visibility: public -/
 def reminders.reminder_gates_open
   (reminder : reminders.ReminderState) (frozen : Bool)
@@ -1639,7 +1677,7 @@ inductive types.ReminderDecision where
 | Fire : types.ReminderDecision
 
 /-- [sanctuary_core::reminders::evaluate_reminder_time]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 137:0-152:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 144:0-159:1
     Visibility: public -/
 def reminders.evaluate_reminder_time
   (reminder : reminders.ReminderState) (now_ms : Std.U64) (frozen : Bool)
@@ -1659,7 +1697,7 @@ def reminders.evaluate_reminder_time
   else ok types.ReminderDecision.Skip
 
 /-- [sanctuary_core::reminders::evaluate_reminder_event]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 155:0-168:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 162:0-175:1
     Visibility: public -/
 def reminders.evaluate_reminder_event
   (reminder : reminders.ReminderState) (event_bit : Std.U32) (frozen : Bool)
@@ -1676,8 +1714,7 @@ def reminders.evaluate_reminder_event
   else ok types.ReminderDecision.Skip
 
 /-- [sanctuary_core::reminders::with_fired]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 171:0-181:1
-    Visibility: public -/
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 178:0-188:1 -/
 def reminders.with_fired
   (reminder : reminders.ReminderState) (next_fire_ms : Std.U64) :
   Result reminders.ReminderState
@@ -1686,7 +1723,7 @@ def reminders.with_fired
   ok { reminder with next_fire_ms, fired_count := i }
 
 /-- [sanctuary_core::reminders::settle_delivered]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 184:0-206:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 191:0-213:1
     Visibility: public -/
 def reminders.settle_delivered
   (reminder : reminders.ReminderState) (now_ms : Std.U64) :
@@ -1715,7 +1752,7 @@ def reminders.settle_delivered
       ok (core.result.Result.Ok { state := rs, remove := (¬ b) })
 
 /-- [sanctuary_core::reminders::settle_reminder]:
-    Source: 'crates/sanctuary-core/src/reminders.rs', lines 217:0-229:1
+    Source: 'crates/sanctuary-core/src/reminders.rs', lines 224:0-236:1
     Visibility: public -/
 def reminders.settle_reminder
   (reminder : reminders.ReminderState) (now_ms : Std.U64)

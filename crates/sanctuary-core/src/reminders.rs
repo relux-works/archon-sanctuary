@@ -1,4 +1,11 @@
 //! `Reminder` scheduling, due evaluation, and settlement (`HS-VCORE-010`).
+//!
+//! Claim: the unchecked raw setter `with_fired` is private (`E0603`); only the settlement
+//! functions (`settle_delivered`, `settle_reminder`) advance `fired_count`.
+//!
+//! ```compile_fail,E0603
+//! let _ = sanctuary_core::reminders::with_fired;
+//! ```
 
 use crate::hooks::saturating_increment;
 use crate::types::{
@@ -167,8 +174,8 @@ pub fn evaluate_reminder_event(
     }
 }
 
-/// Copies the reminder with an incremented `fired_count`.
-pub fn with_fired(reminder: ReminderState, next_fire_ms: u64) -> ReminderState {
+/// Copies the reminder with an incremented `fired_count`. Unchecked raw setter: private.
+fn with_fired(reminder: ReminderState, next_fire_ms: u64) -> ReminderState {
     ReminderState {
         enabled: reminder.enabled,
         once: reminder.once,

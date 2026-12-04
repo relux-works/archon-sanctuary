@@ -118,6 +118,50 @@ proptest! {
         }
     }
 
+    // Claim (regression for the `Unknown -> Held -> Open` bypass): from every guard state,
+    // `mark_fence_unknown -> hold_fence` refuses with `ReconciliationRequired`, and so does the
+    // follow-up `release_fence`.
+    #[test]
+    fn hold_after_mark_unknown_refuses(s in guard_s()) {
+        let unknown = mark_fence_unknown(s);
+        prop_assert_eq!(hold_fence(unknown), Err(CoreError::ReconciliationRequired));
+        prop_assert_eq!(
+            apply_guard_command(unknown, GuardCommand::HoldFence),
+            Err(CoreError::ReconciliationRequired)
+        );
+        prop_assert!(release_fence(unknown).is_err());
+    }
+
+    // Claim: starting from any state that satisfies the reachable frozen-fence invariant
+    // (`frozen -> fence == pre_freeze_fence`), across random command traces an `Unknown` fence
+    // leaves `Unknown` only through `ReconcileFence` with a healthy runner and zero unknown
+    // in-flight records, and the invariant is preserved. Limit: inconsistent directly-built
+    // states are covered by the unit test `hold_fence_refuses_unknown_fence`, not here.
+    #[test]
+    fn unknown_fence_leaves_only_via_reconcile(
+        start in guard_s(),
+        cmds in proptest::collection::vec(command_s(), 1..40),
+    ) {
+        let mut s = if start.frozen {
+            SessionGuardState { pre_freeze_fence: start.fence, ..start }
+        } else {
+            start
+        };
+        for cmd in cmds {
+            let before = s;
+            if let Ok(next) = apply_guard_command(s, cmd) {
+                if matches!(before.fence, Fence::Unknown) && !matches!(next.fence, Fence::Unknown) {
+                    prop_assert!(matches!(cmd, GuardCommand::ReconcileFence(true, 0)), "{:?}", cmd);
+                    prop_assert!(!before.frozen && !before.security_stopped && !before.stop_requested);
+                }
+                if next.frozen {
+                    prop_assert_eq!(next.fence, next.pre_freeze_fence);
+                }
+                s = next;
+            }
+        }
+    }
+
     // Claim: freeze followed by unfreeze restores the fence and every latch, from any unfrozen state.
     #[test]
     fn freeze_round_trip(s in guard_s()) {

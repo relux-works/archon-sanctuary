@@ -335,6 +335,10 @@ theorem mailbox_compaction_zero_loss (s c : mailbox.MailboxState) (o : mailbox.E
 
 /-! ## 10. `freeze_unfreeze_fence_roundtrip` (`HS-THM-010`) -/
 
+/-- `freeze` refuses an already-frozen session and `unfreeze` a non-frozen one; an admitted
+    freeze saves the fence and preserves both stop latches, and its unfreeze restores the fence;
+    the round trip is not vacuous: from every unfrozen state both steps succeed and return the
+    original fence with the latches, input state and access mode intact. -/
 theorem freeze_unfreeze_fence_roundtrip (s s1 : fence.SessionGuardState) :
     (s.frozen = true →
       fence.freeze_session s = ok (core.result.Result.Err types.CoreError.AlreadyFrozen)) ∧
@@ -346,8 +350,15 @@ theorem freeze_unfreeze_fence_roundtrip (s s1 : fence.SessionGuardState) :
       ∃ s2, fence.unfreeze_session s1 = ok (core.result.Result.Ok s2) ∧
         s2.fence = s.fence ∧ s2.frozen = false ∧
         s2.security_stopped = s.security_stopped ∧ s2.stop_requested = s.stop_requested ∧
+        s2.input_state = s.input_state ∧ s2.access_mode = s.access_mode) ∧
+    (s.frozen = false →
+      ∃ s1 s2, fence.freeze_session s = ok (core.result.Result.Ok s1) ∧
+        fence.unfreeze_session s1 = ok (core.result.Result.Ok s2) ∧
+        s1.frozen = true ∧ s1.pre_freeze_fence = s.fence ∧
+        s2.fence = s.fence ∧ s2.frozen = false ∧
+        s2.security_stopped = s.security_stopped ∧ s2.stop_requested = s.stop_requested ∧
         s2.input_state = s.input_state ∧ s2.access_mode = s.access_mode) := by
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro hf
     simp [fence.freeze_session, hf]
   · intro hf
@@ -361,6 +372,14 @@ theorem freeze_unfreeze_fence_roundtrip (s s1 : fence.SessionGuardState) :
       simp at h
       subst h
       exact ⟨rfl, rfl, rfl, rfl, rfl, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · intro hf
+    rcases s with ⟨f, pf, i, a, fr, st, se⟩
+    simp only at hf
+    subst hf
+    refine ⟨⟨f, f, i, a, true, st, se⟩, ⟨f, f, i, a, false, st, se⟩, ?_, ?_, rfl, rfl, rfl, rfl,
+      rfl, rfl, rfl, rfl⟩
+    · simp [fence.freeze_session]
+    · simp [fence.unfreeze_session]
 
 /-! ## 3. `fence_delivery_safety` (`HS-THM-003`) -/
 
@@ -409,8 +428,13 @@ private theorem guard_latches_preserved (s s' : fence.SessionGuardState) (cmd : 
     (s.access_mode = types.AccessMode.Locked → s'.access_mode = types.AccessMode.Locked) := by
   rcases s with ⟨f, pf, i, a, fr, st, se⟩
   cases cmd with
-  | HoldFence | MarkFenceUnknown =>
-    cases fr <;> simp [fence.apply_guard_command, fence.hold_fence, fence.mark_fence_unknown,
+  | HoldFence =>
+    cases fr <;> cases f <;> cases pf <;>
+      simp [fence.apply_guard_command, fence.hold_fence, fence.check_fence_known,
+        fence.check_saved_fence_known, fence.with_fence, try_branch_ok, try_branch_err,
+        from_residual_err] at h <;> subst h <;> simp
+  | MarkFenceUnknown =>
+    cases fr <;> simp [fence.apply_guard_command, fence.mark_fence_unknown,
       fence.with_fence] at h <;> subst h <;> simp
   | TriggerSecurityStop =>
     simp [fence.apply_guard_command, fence.trigger_security_stop] at h; subst h; simp
@@ -501,11 +525,95 @@ theorem security_stop_and_locked_irreversible (s s' t : fence.SessionGuardState)
 
 /-! ## 5. `input_state_reconcile_soundness` (`HS-THM-005`) -/
 
+/-- Under the reachable frozen-fence invariant (`frozen -> fence = pre_freeze_fence`), an admitted
+    guard command moves an `Unknown` fence out of `Unknown` only as
+    `ReconcileFence true 0` (healthy runner, zero unknown in-flight records): in particular the
+    `Unknown -> Held -> Open` route through `hold_fence` / `release_fence` is closed. -/
+private theorem unknown_fence_exit_only_via_reconcile (s s' : fence.SessionGuardState)
+    (cmd : fence.GuardCommand) (hinv : s.frozen = true → s.fence = s.pre_freeze_fence)
+    (hu : s.fence = types.Fence.Unknown)
+    (h : fence.apply_guard_command s cmd = ok (core.result.Result.Ok s'))
+    (hne : s'.fence ≠ types.Fence.Unknown) :
+    cmd = fence.GuardCommand.ReconcileFence true 0#u32 := by
+  rcases s with ⟨f, pf, i, a, fr, st, se⟩
+  simp only at hinv hu
+  subst hu
+  cases cmd with
+  | HoldFence =>
+    simp [fence.apply_guard_command, fence.hold_fence, fence.check_fence_known, try_branch_err,
+      from_residual_err] at h
+  | MarkFenceUnknown =>
+    cases fr <;> simp [fence.apply_guard_command, fence.mark_fence_unknown,
+      fence.with_fence] at h <;> subst h <;> simp at hne
+  | TriggerSecurityStop =>
+    simp [fence.apply_guard_command, fence.trigger_security_stop] at h; subst h; simp at hne
+  | RequestStop =>
+    simp [fence.apply_guard_command, fence.request_stop] at h; subst h; simp at hne
+  | ReleaseFence =>
+    cases se <;> cases i <;> cases fr <;>
+      simp [fence.apply_guard_command, fence.release_fence, fence.check_not_security_stopped,
+        fence.is_security_latched, fence.check_not_frozen, try_branch_ok, try_branch_err,
+        from_residual_err] at h
+  | SetInputState nx =>
+    cases se <;> cases i <;> cases nx <;>
+      simp [fence.apply_guard_command, fence.set_input_state, fence.check_not_security_stopped,
+        fence.is_security_latched, fence.check_not_unknown_to_idle, fence.with_input_state,
+        fence.trigger_security_stop, try_branch_ok, try_branch_err, from_residual_err] at h <;>
+      subst h <;> simp at hne
+  | ReconcileInputState hl n =>
+    by_cases hn : n = 0#u32
+    · subst hn
+      cases se <;> cases i <;> cases st <;> cases hl <;>
+        simp [fence.apply_guard_command, fence.reconcile_input_state,
+          fence.check_reconcile_allowed, fence.check_not_security_stopped,
+          fence.is_security_latched, fence.check_not_stop_requested, fence.check_runner_healthy,
+          try_branch_ok, try_branch_err, from_residual_err] at h <;> subst h <;> simp at hne
+    · cases se <;> cases i <;> cases st <;> cases hl <;>
+        simp [fence.apply_guard_command, fence.reconcile_input_state,
+          fence.check_reconcile_allowed, fence.check_not_security_stopped,
+          fence.is_security_latched, fence.check_not_stop_requested, fence.check_runner_healthy,
+          hn, try_branch_ok, try_branch_err, from_residual_err] at h
+  | ReconcileFence hl n =>
+    cases hl
+    · cases se <;> cases i <;> cases st <;>
+        simp [fence.apply_guard_command, fence.reconcile_fence,
+          fence.check_reconcile_allowed, fence.check_not_security_stopped,
+          fence.is_security_latched, fence.check_not_stop_requested, fence.check_runner_healthy,
+          try_branch_ok, try_branch_err, from_residual_err] at h
+    · by_cases hn : n = 0#u32
+      · subst hn
+        rfl
+      · cases se <;> cases i <;> cases st <;>
+          simp [fence.apply_guard_command, fence.reconcile_fence,
+            fence.check_reconcile_allowed, fence.check_not_security_stopped,
+            fence.is_security_latched, fence.check_not_stop_requested,
+            fence.check_runner_healthy, hn, try_branch_ok, try_branch_err,
+            from_residual_err] at h
+  | SetAccessMode rq gm =>
+    cases a <;> cases rq <;> cases gm <;>
+      simp [fence.apply_guard_command, fence.set_access_mode, fence.check_locked_immutable,
+        fence.check_access_ceiling, types.access_rank, try_branch_ok, try_branch_err,
+        from_residual_err] at h <;> subst h <;> simp at hne
+  | Freeze =>
+    cases fr <;> simp [fence.apply_guard_command, fence.freeze_session] at h
+    subst h
+    simp at hne
+  | Unfreeze =>
+    cases fr
+    · simp [fence.apply_guard_command, fence.unfreeze_session] at h
+    · have hp := hinv rfl
+      subst hp
+      simp [fence.apply_guard_command, fence.unfreeze_session] at h
+      subst h
+      simp at hne
+
 /-- `Unknown -> Idle` (input) and `Unknown -> Open` (fence) recovery happens only under a
     verified healthy-runner signal with zero unknown in-flight records, never while stopped or
     security-stopped; a security stop fails reconciliation closed; under a healthy signal an
     `Unknown` input does recover (no stall trap); `set_input_state` can never perform
-    `Unknown -> Idle`. -/
+    `Unknown -> Idle`; `hold_fence` refuses an `Unknown` fence (also a saved one while frozen)
+    with `ReconciliationRequired`, and under the reachable frozen-fence invariant no admitted
+    guard command other than `ReconcileFence true 0` moves the fence out of `Unknown`. -/
 theorem input_state_reconcile_soundness (s s' : fence.SessionGuardState) (hl : Bool)
     (n : Std.U32) :
     (fence.reconcile_input_state s hl n = ok (core.result.Result.Ok s') →
@@ -527,9 +635,17 @@ theorem input_state_reconcile_soundness (s s' : fence.SessionGuardState) (hl : B
       fence.reconcile_input_state s true 0#u32 =
         ok (core.result.Result.Ok { s with input_state := types.InputState.Idle })) ∧
     (s.input_state = types.InputState.Unknown →
-      ∀ t, fence.set_input_state s types.InputState.Idle ≠ ok (core.result.Result.Ok t)) := by
+      ∀ t, fence.set_input_state s types.InputState.Idle ≠ ok (core.result.Result.Ok t)) ∧
+    (s.fence = types.Fence.Unknown →
+      fence.hold_fence s = ok (core.result.Result.Err types.CoreError.ReconciliationRequired)) ∧
+    (s.frozen = true → s.pre_freeze_fence = types.Fence.Unknown →
+      fence.hold_fence s = ok (core.result.Result.Err types.CoreError.ReconciliationRequired)) ∧
+    (∀ cmd t, (s.frozen = true → s.fence = s.pre_freeze_fence) → s.fence = types.Fence.Unknown →
+      fence.apply_guard_command s cmd = ok (core.result.Result.Ok t) →
+      t.fence ≠ types.Fence.Unknown → cmd = fence.GuardCommand.ReconcileFence true 0#u32) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun cmd t hinv hu h hne =>
+    unknown_fence_exit_only_via_reconcile s t cmd hinv hu h hne⟩ <;>
   rcases s with ⟨f, pf, i, a, fr, st, se⟩
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro h
     by_cases hn : n = 0#u32
     · subst hn
@@ -575,6 +691,16 @@ theorem input_state_reconcile_soundness (s s' : fence.SessionGuardState) (hl : B
     cases se <;>
       simp [fence.set_input_state, fence.check_not_security_stopped, fence.is_security_latched,
         fence.check_not_unknown_to_idle, try_branch_ok, try_branch_err, from_residual_err]
+  · intro hu
+    simp only at hu
+    subst hu
+    simp [fence.hold_fence, fence.check_fence_known, try_branch_err, from_residual_err]
+  · intro hfr hp
+    simp only at hfr hp
+    subst hfr hp
+    cases f <;>
+      simp [fence.hold_fence, fence.check_fence_known, fence.check_saved_fence_known,
+        try_branch_ok, try_branch_err, from_residual_err]
 
 /-! ## 6. `goal_chain_progress_and_termination` (`HS-THM-006`) -/
 
@@ -628,11 +754,153 @@ private theorem check_positive_grace_ok {x : Std.U64}
   · have : x.val ≠ 0 := fun hv => hx (UScalar.eq_of_val_eq (by simpa using hv))
     omega
 
+/-- Postcondition of an admitted `goal_advance`. -/
+private theorem goal_advance_ok_spec (g : goal.GoalChainState) (o : goal.GoalStepOutcome) (b : Bool)
+    (h : goal.goal_advance g b = ok (core.result.Result.Ok o)) :
+      g.state = types.GoalState.Active ∧ b = true ∧
+      g.current_index.val < g.step_count.val ∧
+      o.state.step_count = g.step_count ∧ o.state.nudges_sent.val = 0 ∧
+      ((g.current_index.val + 1 < g.step_count.val ∧ o.state.state = types.GoalState.Active ∧
+          o.state.current_index.val = g.current_index.val + 1 ∧
+          o.action = types.GoalAction.AdvanceStep) ∨
+        (g.current_index.val + 1 = g.step_count.val ∧
+          o.state.state = types.GoalState.Satisfied ∧
+          o.action = types.GoalAction.CompleteGoal)) := by
+  unfold goal.goal_advance at h
+  obtain ⟨r0, hr0, h⟩ := result_bind_eq_ok h
+  cases r0 with
+  | Err e => simp [try_branch_err, from_residual_err] at h
+  | Ok u =>
+    cases u
+    simp only [try_branch_ok, bind_ok] at h
+    obtain ⟨r1, hr1, h⟩ := result_bind_eq_ok h
+    cases r1 with
+    | Err e => simp [try_branch_err, from_residual_err] at h
+    | Ok u1 =>
+      cases u1
+      simp only [try_branch_ok, bind_ok] at h
+      obtain ⟨r2, hr2, h⟩ := result_bind_eq_ok h
+      cases r2 with
+      | Err e => simp [try_branch_err, from_residual_err] at h
+      | Ok u2 =>
+        cases u2
+        simp only [try_branch_ok, bind_ok] at h
+        have hact := check_active_ok hr0
+        have hpred := check_predicate_ok hr1
+        have hidx := check_index_ok hr2
+        obtain ⟨nx, hnx, h⟩ := result_bind_eq_ok h
+        have hnxv := uadd_ok_val hnx
+        rw [u32_one_val] at hnxv
+        by_cases hlt : nx < g.step_count
+        · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
+          subst h
+          simp only [UScalar.lt_equiv] at hlt
+          refine ⟨hact, hpred, hidx, rfl, by simp, Or.inl ⟨by omega, rfl, hnxv, rfl⟩⟩
+        · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
+          subst h
+          simp only [UScalar.lt_equiv, not_lt] at hlt
+          refine ⟨hact, hpred, hidx, rfl, by simp, Or.inr ⟨by omega, rfl, rfl⟩⟩
+
+/-- Postcondition of an admitted `goal_nudge`. -/
+private theorem goal_nudge_ok_spec (g : goal.GoalChainState) (o : goal.GoalStepOutcome)
+    (p : goal.QuiescenceProbe) (h : goal.goal_nudge g p = ok (core.result.Result.Ok o)) :
+      g.state = types.GoalState.Active ∧ goal.is_truly_quiescent p g.grace_ms = ok true ∧
+      o.state.max_nudges = g.max_nudges ∧ o.state.current_index = g.current_index ∧
+      o.state.nudges_sent.val = g.nudges_sent.val + 1 ∧
+      o.state.nudges_sent.val ≤ o.state.max_nudges.val ∧
+      ((o.state.nudges_sent.val < g.max_nudges.val ∧ o.state.state = types.GoalState.Active ∧
+          o.action = types.GoalAction.SendNudge) ∨
+        (o.state.nudges_sent.val = g.max_nudges.val ∧
+          o.state.state = types.GoalState.Exhausted ∧
+          o.action = types.GoalAction.EmitStalled)) := by
+  unfold goal.goal_nudge at h
+  obtain ⟨r0, hr0, h⟩ := result_bind_eq_ok h
+  cases r0 with
+  | Err e => simp [try_branch_err, from_residual_err] at h
+  | Ok u =>
+    cases u
+    simp only [try_branch_ok, bind_ok] at h
+    obtain ⟨r1, hr1, h⟩ := result_bind_eq_ok h
+    cases r1 with
+    | Err e => simp [try_branch_err, from_residual_err] at h
+    | Ok u1 =>
+      cases u1
+      simp only [try_branch_ok, bind_ok] at h
+      obtain ⟨r2, hr2, h⟩ := result_bind_eq_ok h
+      cases r2 with
+      | Err e => simp [try_branch_err, from_residual_err] at h
+      | Ok u2 =>
+        cases u2
+        simp only [try_branch_ok, bind_ok] at h
+        have hact := check_active_ok hr0
+        have hq := check_quiescent_ok hr1
+        have hns := check_nudges_ok hr2
+        obtain ⟨nx, hnx, h⟩ := result_bind_eq_ok h
+        have hnxv := uadd_ok_val hnx
+        rw [u32_one_val] at hnxv
+        by_cases hlt : nx < g.max_nudges
+        · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
+          subst h
+          simp only [UScalar.lt_equiv] at hlt
+          refine ⟨hact, hq, rfl, rfl, hnxv, ?_, Or.inl ⟨hlt, rfl, rfl⟩⟩
+          simp only
+          omega
+        · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
+          subst h
+          simp only [UScalar.lt_equiv, not_lt] at hlt
+          refine ⟨hact, hq, rfl, rfl, hnxv, ?_, Or.inr ⟨by simp only; omega, rfl, rfl⟩⟩
+          simp only
+          omega
+
+/-- Progress: an `Active` chain with an in-range index and a satisfied predicate always advances
+    (no stuck state). -/
+private theorem goal_advance_exists (g : goal.GoalChainState)
+    (ha : g.state = types.GoalState.Active) (hi : g.current_index.val < g.step_count.val) :
+    ∃ o, goal.goal_advance g true = ok (core.result.Result.Ok o) := by
+  rcases g with ⟨gs, ci, sc, ns, mn, gm⟩
+  simp only at ha hi
+  subst ha
+  have hb : ci.val + (1#u32).val < 2 ^ UScalarTy.U32.numBits := by
+    have hs := sc.hBounds
+    simp [UScalarTy.numBits] at hs ⊢
+    omega
+  obtain ⟨nx, hnx, _⟩ := uadd_exists ci 1#u32 hb
+  have hlt : ci < sc := by simpa using hi
+  unfold goal.goal_advance
+  simp only [goal.check_goal_active, goal.check_predicate, goal.check_index_in_range, hlt,
+    ↓reduceIte, try_branch_ok, bind_ok, hnx]
+  by_cases hc : nx < sc <;> simp only [hc, ↓reduceIte] <;> exact ⟨_, rfl⟩
+
+/-- Progress: an `Active`, truly quiescent chain below its nudge budget always nudges. -/
+private theorem goal_nudge_exists (g : goal.GoalChainState) (p : goal.QuiescenceProbe)
+    (ha : g.state = types.GoalState.Active) (hq : goal.is_truly_quiescent p g.grace_ms = ok true)
+    (hn : g.nudges_sent.val < g.max_nudges.val) :
+    ∃ o, goal.goal_nudge g p = ok (core.result.Result.Ok o) := by
+  rcases g with ⟨gs, ci, sc, ns, mn, gm⟩
+  simp only at ha hq hn
+  subst ha
+  have hb : ns.val + (1#u32).val < 2 ^ UScalarTy.U32.numBits := by
+    have hm := mn.hBounds
+    simp [UScalarTy.numBits] at hm ⊢
+    omega
+  obtain ⟨nx, hnx, _⟩ := uadd_exists ns 1#u32 hb
+  have hlt : ns < mn := by simpa using hn
+  unfold goal.goal_nudge
+  simp only [goal.check_goal_active, goal.check_quiescent, hq, bind_ok, ↓reduceIte,
+    goal.check_nudges_in_range, hlt, try_branch_ok, hnx]
+  by_cases hc : nx < mn <;> simp only [hc, ↓reduceIte] <;> exact ⟨_, rfl⟩
+
 /-- `goal_set` validates `step_count`, `max_nudges`, `grace_ms >= 1`; `goal_advance` requires an
     `Active` chain and a satisfied predicate, then moves to the next step (resetting nudges) or
     completes the chain as `Satisfied` on the final step; `goal_nudge` requires an `Active` chain
     and True Quiescence, increments `nudges_sent` by exactly one, never exceeds `max_nudges`, and
-    the `max_nudges`-th nudge exhausts the chain with `EmitStalled` (bounded termination). -/
+    the `max_nudges`-th nudge exhausts the chain with `EmitStalled` (bounded termination).
+    Progress is unconditional, not only a property of admitted steps: an `Active` chain with an
+    in-range index and a satisfied predicate always advances (strictly increasing
+    `current_index` or completing as `Satisfied`), and an `Active`, truly quiescent chain below
+    `max_nudges` always nudges (`nudges_sent` grows by exactly one or the chain terminates as
+    `Exhausted`), so every chain reaches `Satisfied` or `Exhausted` after at most
+    `step_count` advances or `max_nudges` nudges per step. -/
 theorem goal_chain_progress_and_termination (g g0 : goal.GoalChainState)
     (o : goal.GoalStepOutcome) (p : goal.QuiescenceProbe) (b : Bool) (n m : Std.U32)
     (gr : Std.U64) :
@@ -665,8 +933,28 @@ theorem goal_chain_progress_and_termination (g g0 : goal.GoalChainState)
           o.action = types.GoalAction.SendNudge) ∨
         (o.state.nudges_sent.val = g.max_nudges.val ∧
           o.state.state = types.GoalState.Exhausted ∧
-          o.action = types.GoalAction.EmitStalled))) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+          o.action = types.GoalAction.EmitStalled))) ∧
+    (g.state = types.GoalState.Active → g.current_index.val < g.step_count.val →
+      ∃ o, goal.goal_advance g true = ok (core.result.Result.Ok o) ∧
+        o.state.step_count = g.step_count ∧ o.state.nudges_sent.val = 0 ∧
+        ((g.current_index.val + 1 < g.step_count.val ∧ o.state.state = types.GoalState.Active ∧
+            o.state.current_index.val = g.current_index.val + 1 ∧
+            o.action = types.GoalAction.AdvanceStep) ∨
+          (g.current_index.val + 1 = g.step_count.val ∧
+            o.state.state = types.GoalState.Satisfied ∧
+            o.action = types.GoalAction.CompleteGoal))) ∧
+    (g.state = types.GoalState.Active → goal.is_truly_quiescent p g.grace_ms = ok true →
+      g.nudges_sent.val < g.max_nudges.val →
+      ∃ o, goal.goal_nudge g p = ok (core.result.Result.Ok o) ∧
+        o.state.current_index = g.current_index ∧
+        o.state.nudges_sent.val = g.nudges_sent.val + 1 ∧
+        o.state.nudges_sent.val ≤ o.state.max_nudges.val ∧
+        ((o.state.nudges_sent.val < g.max_nudges.val ∧ o.state.state = types.GoalState.Active ∧
+            o.action = types.GoalAction.SendNudge) ∨
+          (o.state.nudges_sent.val = g.max_nudges.val ∧
+            o.state.state = types.GoalState.Exhausted ∧
+            o.action = types.GoalAction.EmitStalled))) := by
+  refine ⟨?_, ?_, ?_, goal_advance_ok_spec g o b, goal_nudge_ok_spec g o p, ?_, ?_⟩
   · intro h
     unfold goal.goal_set at h
     obtain ⟨r0, hr0, h⟩ := result_bind_eq_ok h
@@ -701,80 +989,14 @@ theorem goal_chain_progress_and_termination (g g0 : goal.GoalChainState)
     subst ha
     simp [goal.goal_advance, goal.check_goal_active, goal.check_predicate, try_branch_ok,
       try_branch_err, from_residual_err]
-  · intro h
-    unfold goal.goal_advance at h
-    obtain ⟨r0, hr0, h⟩ := result_bind_eq_ok h
-    cases r0 with
-    | Err e => simp [try_branch_err, from_residual_err] at h
-    | Ok u =>
-      cases u
-      simp only [try_branch_ok, bind_ok] at h
-      obtain ⟨r1, hr1, h⟩ := result_bind_eq_ok h
-      cases r1 with
-      | Err e => simp [try_branch_err, from_residual_err] at h
-      | Ok u1 =>
-        cases u1
-        simp only [try_branch_ok, bind_ok] at h
-        obtain ⟨r2, hr2, h⟩ := result_bind_eq_ok h
-        cases r2 with
-        | Err e => simp [try_branch_err, from_residual_err] at h
-        | Ok u2 =>
-          cases u2
-          simp only [try_branch_ok, bind_ok] at h
-          have hact := check_active_ok hr0
-          have hpred := check_predicate_ok hr1
-          have hidx := check_index_ok hr2
-          obtain ⟨nx, hnx, h⟩ := result_bind_eq_ok h
-          have hnxv := uadd_ok_val hnx
-          rw [u32_one_val] at hnxv
-          by_cases hlt : nx < g.step_count
-          · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
-            subst h
-            simp only [UScalar.lt_equiv] at hlt
-            refine ⟨hact, hpred, hidx, rfl, by simp, Or.inl ⟨by omega, rfl, hnxv, rfl⟩⟩
-          · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
-            subst h
-            simp only [UScalar.lt_equiv, not_lt] at hlt
-            refine ⟨hact, hpred, hidx, rfl, by simp, Or.inr ⟨by omega, rfl, rfl⟩⟩
-  · intro h
-    unfold goal.goal_nudge at h
-    obtain ⟨r0, hr0, h⟩ := result_bind_eq_ok h
-    cases r0 with
-    | Err e => simp [try_branch_err, from_residual_err] at h
-    | Ok u =>
-      cases u
-      simp only [try_branch_ok, bind_ok] at h
-      obtain ⟨r1, hr1, h⟩ := result_bind_eq_ok h
-      cases r1 with
-      | Err e => simp [try_branch_err, from_residual_err] at h
-      | Ok u1 =>
-        cases u1
-        simp only [try_branch_ok, bind_ok] at h
-        obtain ⟨r2, hr2, h⟩ := result_bind_eq_ok h
-        cases r2 with
-        | Err e => simp [try_branch_err, from_residual_err] at h
-        | Ok u2 =>
-          cases u2
-          simp only [try_branch_ok, bind_ok] at h
-          have hact := check_active_ok hr0
-          have hq := check_quiescent_ok hr1
-          have hns := check_nudges_ok hr2
-          obtain ⟨nx, hnx, h⟩ := result_bind_eq_ok h
-          have hnxv := uadd_ok_val hnx
-          rw [u32_one_val] at hnxv
-          by_cases hlt : nx < g.max_nudges
-          · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
-            subst h
-            simp only [UScalar.lt_equiv] at hlt
-            refine ⟨hact, hq, rfl, rfl, hnxv, ?_, Or.inl ⟨hlt, rfl, rfl⟩⟩
-            simp only
-            omega
-          · simp only [hlt, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq] at h
-            subst h
-            simp only [UScalar.lt_equiv, not_lt] at hlt
-            refine ⟨hact, hq, rfl, rfl, hnxv, ?_, Or.inr ⟨by simp only; omega, rfl, rfl⟩⟩
-            simp only
-            omega
+  · intro ha hi
+    obtain ⟨o', ho⟩ := goal_advance_exists g ha hi
+    obtain ⟨_, _, _, h1, h2, h3⟩ := goal_advance_ok_spec g o' true ho
+    exact ⟨o', ho, h1, h2, h3⟩
+  · intro ha hq hn
+    obtain ⟨o', ho⟩ := goal_nudge_exists g p ha hq hn
+    obtain ⟨_, _, _, h1, h2, h3, h4⟩ := goal_nudge_ok_spec g o' p ho
+    exact ⟨o', ho, h1, h2, h3, h4⟩
 
 /-! ## 7. `quiescence_guard_soundness` (`HS-THM-007`) -/
 

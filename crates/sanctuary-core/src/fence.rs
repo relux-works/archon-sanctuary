@@ -1,5 +1,22 @@
 //! Session guard FSM: fence, delivery admission, input-state lifecycle, security/locked
 //! latches, and freeze round-trip (`HS-VCORE-004`, `-005`, `-006`, `-011`).
+//!
+//! The unchecked raw setters are private, so every public state change goes through a guard.
+//! Claim: the raw setters are unreachable from outside the crate (`E0603`: private item).
+//!
+//! ```compile_fail,E0603
+//! let _ = sanctuary_core::fence::with_fence;
+//! ```
+//!
+//! ```compile_fail,E0603
+//! let _ = sanctuary_core::fence::with_input_state;
+//! ```
+//!
+//! Positive control: a guarded transition at the same module path resolves.
+//!
+//! ```
+//! let _ = sanctuary_core::fence::hold_fence;
+//! ```
 
 use crate::types::{AccessMode, CoreError, Fence, InputState, access_rank};
 
@@ -97,8 +114,9 @@ pub fn admit_delivery(state: SessionGuardState) -> Result<(), CoreError> {
 }
 
 /// Replaces the fence; while frozen the saved fence is replaced too so `unfreeze_session`
-/// restores the newer value.
-pub fn with_fence(state: SessionGuardState, next_fence: Fence) -> SessionGuardState {
+/// restores the newer value. Unchecked raw setter: private so no public path can bypass the
+/// fence guards.
+fn with_fence(state: SessionGuardState, next_fence: Fence) -> SessionGuardState {
     let pre_freeze_fence = if state.frozen {
         next_fence
     } else {
@@ -115,9 +133,32 @@ pub fn with_fence(state: SessionGuardState, next_fence: Fence) -> SessionGuardSt
     }
 }
 
-/// Holds the fence. Always admitted: holding only narrows delivery.
-pub fn hold_fence(state: SessionGuardState) -> SessionGuardState {
-    with_fence(state, Fence::Held)
+/// Refuses with `ReconciliationRequired` for an `Unknown` fence.
+pub fn check_fence_known(current: Fence) -> Result<(), CoreError> {
+    match current {
+        Fence::Unknown => Err(CoreError::ReconciliationRequired),
+        Fence::Open | Fence::Held => Ok(()),
+    }
+}
+
+/// Refuses with `ReconciliationRequired` when a frozen session saved an `Unknown` fence.
+pub fn check_saved_fence_known(state: SessionGuardState) -> Result<(), CoreError> {
+    if state.frozen {
+        check_fence_known(state.pre_freeze_fence)
+    } else {
+        Ok(())
+    }
+}
+
+/// Holds the fence.
+///
+/// Refuses `ReconciliationRequired` while the fence (or, when frozen, the saved fence) is
+/// `Unknown`: only `reconcile_fence` may leave `Unknown`, so `Unknown -> Held -> Open` cannot
+/// bypass reconciliation.
+pub fn hold_fence(state: SessionGuardState) -> Result<SessionGuardState, CoreError> {
+    check_fence_known(state.fence)?;
+    check_saved_fence_known(state)?;
+    Ok(with_fence(state, Fence::Held))
 }
 
 /// Marks the fence `Unknown` (lost runner acknowledgement). Always admitted.
@@ -185,8 +226,9 @@ pub fn set_input_state(
     Ok(with_input_state(state, next))
 }
 
-/// Replaces the input state; `SecurityStop` goes through `trigger_security_stop`.
-pub fn with_input_state(state: SessionGuardState, next: InputState) -> SessionGuardState {
+/// Replaces the input state; `SecurityStop` goes through `trigger_security_stop`. Unchecked raw
+/// setter: private so no public path can clear the security latch or skip reconciliation.
+fn with_input_state(state: SessionGuardState, next: InputState) -> SessionGuardState {
     match next {
         InputState::SecurityStop => trigger_security_stop(state),
         _ => SessionGuardState {
@@ -348,7 +390,7 @@ pub fn apply_guard_command(
     command: GuardCommand,
 ) -> Result<SessionGuardState, CoreError> {
     match command {
-        GuardCommand::HoldFence => Ok(hold_fence(state)),
+        GuardCommand::HoldFence => hold_fence(state),
         GuardCommand::ReleaseFence => release_fence(state),
         GuardCommand::MarkFenceUnknown => Ok(mark_fence_unknown(state)),
         GuardCommand::TriggerSecurityStop => Ok(trigger_security_stop(state)),
