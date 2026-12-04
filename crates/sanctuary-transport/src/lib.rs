@@ -109,7 +109,7 @@ impl ControlClient {
     pub fn unix(socket: impl Into<PathBuf>, timeout: Duration) -> Self {
         Self {
             endpoint: ControlEndpoint::Unix(socket.into()),
-            timeout,
+            timeout: client::effective_io_timeout(timeout),
         }
     }
 
@@ -119,7 +119,7 @@ impl ControlClient {
                 addr: addr.into(),
                 identity_path: identity_path.into(),
             },
-            timeout,
+            timeout: client::effective_io_timeout(timeout),
         }
     }
 

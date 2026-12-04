@@ -566,14 +566,22 @@ pub(crate) fn wait_output(result: WaitResult, format: &str) -> Result<(u8, Strin
         }
     }
 }
+const DEFAULT_WAIT_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn wait_client_and_deadline(f: &Flags) -> Result<(ControlClient, Duration)> {
+    let deadline = timeout(f, "0", true)?;
+    let client = client(f, DEFAULT_WAIT_IO_TIMEOUT)?;
+    Ok((client, deadline))
+}
+
 async fn wait(args: &[String]) -> Result<u8> {
     let f = parse(args, &format!("{COMMON} format"), "")?;
     let format = f.value("format", "json").trim().to_ascii_lowercase();
     if !["json", "text"].contains(&format.as_str()) {
         return Err(CliError::args("invalid_wait_format"));
     }
-    let deadline = timeout(&f, "0", true)?;
-    let result = client(&f, deadline)?.wait(&execution(&f), deadline).await?;
+    let (client, deadline) = wait_client_and_deadline(&f)?;
+    let result = client.wait(&execution(&f), deadline).await?;
     let (code, text) = wait_output(result, &format)?;
     print!("{text}");
     Ok(code)

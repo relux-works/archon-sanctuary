@@ -10,6 +10,17 @@ use sanctuary_wire::{AttachFrame, MAX_FRAME_BYTES, Request, Response, WaitAck};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 
+/// Fallback per-operation I/O timeout when a caller passes `Duration::ZERO`.
+const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn effective_io_timeout(timeout: Duration) -> Duration {
+    if timeout.is_zero() {
+        DEFAULT_IO_TIMEOUT
+    } else {
+        timeout
+    }
+}
+
 /// Read half of an `attach` stream. Partial frame bytes live in `pending`
 /// (owned by the handle, not the future), and the only await point is the
 /// cancel-safe `fill_buf`, after which bytes are moved and consumed
@@ -70,6 +81,7 @@ pub(crate) async fn connect(
     endpoint: &ControlEndpoint,
     timeout: Duration,
 ) -> Result<BoxIo, TransportError> {
+    let timeout = effective_io_timeout(timeout);
     match endpoint {
         ControlEndpoint::Unix(path) => Ok(Box::new(ipc::connect_unix(path, timeout).await?)),
         ControlEndpoint::Tls {
@@ -126,6 +138,7 @@ pub(crate) async fn raw_request(
     timeout: Duration,
     line: &[u8],
 ) -> Result<Response, TransportError> {
+    let timeout = effective_io_timeout(timeout);
     let mut io = connect(endpoint, timeout).await?;
     write_line(&mut io, line, timeout).await?;
     let mut reader = BufReader::with_capacity(MAX_FRAME_BYTES, io);
@@ -148,6 +161,7 @@ pub(crate) async fn wait(
     execution: &str,
     wait_timeout: Duration,
 ) -> Result<WaitResult, TransportError> {
+    let timeout = effective_io_timeout(timeout);
     let mut io = connect(endpoint, timeout).await?;
     let req = Request {
         op: "wait".to_owned(),
@@ -161,7 +175,7 @@ pub(crate) async fn wait(
     let overall = if wait_timeout.is_zero() {
         None
     } else {
-        Some(wait_timeout + timeout)
+        Some(wait_timeout.saturating_add(timeout))
     };
     let first = read_response(&mut reader, overall).await?;
     match (first.code.as_str(), first.wait_delivery) {
@@ -200,6 +214,7 @@ pub(crate) async fn attach(
     rows: u16,
     cols: u16,
 ) -> Result<(Response, AttachInner), TransportError> {
+    let timeout = effective_io_timeout(timeout);
     let mut io = connect(endpoint, timeout).await?;
     let req = Request {
         op: "attach".to_owned(),

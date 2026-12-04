@@ -141,3 +141,36 @@ async fn wait_withheld_after_security_stop() -> TestResult {
     stop(host).await?;
     Ok(())
 }
+
+// Regression test for BUG-005 (P0-C): a ControlClient constructed with
+// Duration::ZERO I/O timeout calling wait() with Duration::ZERO (unlimited
+// wait) must fall back to DEFAULT_IO_TIMEOUT for connect/write/ACK instead of
+// failing immediately with `host_response_unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_with_zero_io_and_unlimited_wait_timeout_delivers_and_acks() -> TestResult {
+    let home = tmp_home()?;
+    let host = start(cfg(home.path(), "wait-zero-io")?).await?;
+    let c = sanctuary_transport::ControlClient::unix(&host.cfg.host_socket, Duration::ZERO);
+    assert!(
+        !c.timeout().is_zero(),
+        "ControlClient::unix must normalize Duration::ZERO I/O timeout"
+    );
+    let waiter = tokio::spawn(async move { c.wait("wait-zero-io", Duration::ZERO).await });
+    let outcome: TestResult = async {
+        wait_for_waiters(&host.cfg, 1).await?;
+        assert_eq!(enqueue(&host.cfg, "z1", "unlimited wait works").await?.code, "ok");
+        match tokio::time::timeout(Duration::from_secs(10), waiter).await??? {
+            WaitResult::Delivered { delivery, state } => {
+                assert_eq!(delivery.combined, "unlimited wait works");
+                assert!(state.pending_interactive.is_empty());
+                Ok(())
+            }
+            WaitResult::Timeout { .. } => Err("expected delivery".into()),
+        }
+    }
+    .await;
+    let stop_res = stop(host).await;
+    outcome?;
+    stop_res?;
+    Ok(())
+}

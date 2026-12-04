@@ -513,3 +513,33 @@ fn coalescer_atomic_dec2026_deadline_and_burst() {
     large.resize(256 * 1024, b'x');
     assert_eq!(c.push(&large, t), large);
 }
+
+#[test]
+fn wait_separates_io_timeout_from_wait_deadline() -> Result<()> {
+    let home = tempfile::Builder::new().prefix("scli-w-").tempdir_in("/tmp")?;
+    let home_str = home.path().to_str().ok_or_else(|| CliError::args("utf8"))?;
+    let args = |extra: &[&str]| -> Vec<String> {
+        let mut out = vec![
+            "--execution".to_owned(),
+            "demo".to_owned(),
+            "--home".to_owned(),
+            home_str.to_owned(),
+        ];
+        out.extend(extra.iter().map(|s| (*s).to_owned()));
+        out
+    };
+    let f_default = Flags::parse(&args(&[]), "home execution session socket timeout format", "")?;
+    let (c_default, d_default) = wait_client_and_deadline(&f_default)?;
+    assert_eq!(d_default, Duration::ZERO);
+    assert_eq!(c_default.timeout(), Duration::from_secs(5));
+
+    let f_short = Flags::parse(
+        &args(&["--timeout", "50ms"]),
+        "home execution session socket timeout format",
+        "",
+    )?;
+    let (c_short, d_short) = wait_client_and_deadline(&f_short)?;
+    assert_eq!(d_short, Duration::from_millis(50));
+    assert_eq!(c_short.timeout(), Duration::from_secs(5));
+    Ok(())
+}
