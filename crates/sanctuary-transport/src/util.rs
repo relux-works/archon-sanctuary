@@ -84,6 +84,142 @@ pub(crate) fn pid_alive(pid: i64) -> bool {
     )
 }
 
+/// Parses `ps -axo pid=,ppid=,pgid=,stat=` output into non-zombie `(pid, ppid, pgid)` rows.
+pub(crate) fn parse_ps_rows(text: &str) -> Vec<(i64, i64, i64)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 || fields[3].starts_with(['Z', 'z']) {
+            continue;
+        }
+        if let (Ok(pid), Ok(ppid), Ok(pgid)) = (
+            fields[0].parse::<i64>(),
+            fields[1].parse::<i64>(),
+            fields[2].parse::<i64>(),
+        ) && pid > 0
+        {
+            rows.push((pid, ppid, pgid));
+        }
+    }
+    rows
+}
+
+fn collect_descendants_from_rows(root: i64, rows: &[(i64, i64, i64)]) -> Vec<(i64, i64)> {
+    if root <= 1 {
+        return Vec::new();
+    }
+    let mut children: std::collections::HashMap<i64, Vec<(i64, i64)>> = Default::default();
+    for &(pid, ppid, pgid) in rows {
+        children.entry(ppid).or_default().push((pid, pgid));
+    }
+    let mut out = Vec::new();
+    let mut queue: std::collections::VecDeque<(i64, i64)> =
+        children.get(&root).cloned().unwrap_or_default().into();
+    let mut seen = std::collections::HashSet::from([root]);
+    while let Some((pid, pgid)) = queue.pop_front() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        out.push((pid, pgid));
+        if let Some(next) = children.get(&pid) {
+            queue.extend(next.iter().copied());
+        }
+    }
+    out
+}
+
+/// Synchronous bounded process table snapshot via `ps -axo pid=,ppid=,pgid=,stat=`
+/// (zombies excluded, strict 2s deadline + kill/reap on timeout, fallible thread
+/// spawn). Returns non-zombie `(pid, pgid)` pairs that EITHER belong to the PTY
+/// session (`getsid(pid) == root_sid`, which survives wrapper exit and
+/// reparenting to PID 1) OR, when `include_ppid_tree` is true, descend from
+/// `root_sid` via `ppid`.
+pub(crate) fn session_members_sync(
+    root_sid: i64,
+    include_ppid_tree: bool,
+) -> Result<Vec<(i64, i64)>, String> {
+    use std::io::Read;
+    if root_sid <= 1 {
+        return Ok(Vec::new());
+    }
+    let Ok(root_raw) = i32::try_from(root_sid) else {
+        return Ok(Vec::new());
+    };
+    let mut child = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid=,stat="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ps_spawn_failed:{e}"))?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("ps_stdout_missing".to_owned());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("sanctuary-ps-read".to_owned())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        })
+        .map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("ps_reader_spawn_failed:{e}")
+        })?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("ps_timeout".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("ps_wait_failed:{e}"));
+            }
+        }
+    };
+    let rem = deadline.saturating_duration_since(std::time::Instant::now());
+    let bytes = rx
+        .recv_timeout(rem.max(Duration::from_millis(50)))
+        .map_err(|_| "ps_read_timeout".to_owned())?;
+    let _ = reader.join();
+    if !exited_ok {
+        return Err("ps_nonzero_exit".to_owned());
+    }
+    let rows = parse_ps_rows(&String::from_utf8_lossy(&bytes));
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let root_pid_nix = nix::unistd::Pid::from_raw(root_raw);
+    for &(pid, _, pgid) in &rows {
+        if let Ok(raw_pid) = i32::try_from(pid)
+            && raw_pid > 1
+            && nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(raw_pid))) == Ok(root_pid_nix)
+            && seen.insert(pid)
+        {
+            out.push((pid, pgid));
+        }
+    }
+    if include_ppid_tree {
+        for (pid, pgid) in collect_descendants_from_rows(root_sid, &rows) {
+            if seen.insert(pid) {
+                out.push((pid, pgid));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Descendant PIDs of `root` via `ps -axo pid=,ppid=,stat=` (zombies excluded).
 pub(crate) async fn descendant_pids(root: i64) -> Vec<i64> {
     if root <= 1 {

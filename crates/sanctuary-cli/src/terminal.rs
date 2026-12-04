@@ -5,7 +5,7 @@ use sanctuary_transport::ControlClient;
 use sanctuary_wire::{AttachFrame, WireScrollMode};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::{
     io::{IsTerminal, Read, Write},
@@ -290,6 +290,11 @@ impl OutputCoalescer {
             Vec::new()
         }
     }
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let since = self.since?;
+        let delay = Duration::from_millis(if self.in_sync { 48 } else { 16 });
+        Some(since + delay)
+    }
     pub fn flush(&mut self, now: Instant) -> Vec<u8> {
         if self.pending.is_empty() {
             return Vec::new();
@@ -350,6 +355,11 @@ fn size() -> (u16, u16) {
     rustix::termios::tcgetwinsize(std::io::stdin())
         .ok()
         .filter(|s| s.ws_row > 0 && s.ws_col > 0)
+        .or_else(|| {
+            rustix::termios::tcgetwinsize(std::io::stdout())
+                .ok()
+                .filter(|s| s.ws_row > 0 && s.ws_col > 0)
+        })
         .map(|s| (s.ws_row, s.ws_col))
         .unwrap_or((24, 80))
 }
@@ -362,81 +372,342 @@ fn output(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 type InputChunk = std::io::Result<Vec<u8>>;
+
+const INPUT_POLL_TIMEOUT_MS: u16 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PollAction {
+    Wait,
+    Read { hangup: bool },
+    InvalidFd,
+    PollError,
+}
+
+fn classify_poll_revents(revents: nix::poll::PollFlags) -> PollAction {
+    use nix::poll::PollFlags;
+    if revents.contains(PollFlags::POLLNVAL) {
+        return PollAction::InvalidFd;
+    }
+    // Drain readable bytes first even if POLLHUP/POLLERR is also set (e.g.
+    // Linux PTY slave closing with buffered bytes), then treat POLLHUP as
+    // clean hangup even when paired with POLLERR on Linux PTY hangup.
+    if revents.contains(PollFlags::POLLIN) {
+        return PollAction::Read {
+            hangup: revents.contains(PollFlags::POLLHUP),
+        };
+    }
+    if revents.contains(PollFlags::POLLHUP) {
+        return PollAction::Read { hangup: true };
+    }
+    if revents.contains(PollFlags::POLLERR) {
+        return PollAction::PollError;
+    }
+    PollAction::Wait
+}
+
+/// Owns the attach input file descriptor and guarantees restoration of
+/// original `O_NONBLOCK` flags on EVERY exit path (including setup errors
+/// before worker thread spawn) when sharing an open file description with stdin.
+struct NonBlockingFile {
+    file: std::fs::File,
+    restore_flags: Option<nix::fcntl::OFlag>,
+}
+
+impl NonBlockingFile {
+    fn from_private(file: std::fs::File) -> Self {
+        Self {
+            file,
+            restore_flags: None,
+        }
+    }
+
+    fn from_shared(file: std::fs::File) -> Result<Self> {
+        let saved = set_nonblocking_with_saved(&file)?;
+        Ok(Self {
+            file,
+            restore_flags: Some(saved),
+        })
+    }
+
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+
+    fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&self.file).read(buf)
+    }
+}
+
+impl Drop for NonBlockingFile {
+    fn drop(&mut self) {
+        if let Some(flags) = self.restore_flags {
+            let _ = nix::fcntl::fcntl(
+                self.file.as_raw_fd(),
+                nix::fcntl::FcntlArg::F_SETFL(flags),
+            );
+        }
+    }
+}
+
+fn set_fd_cloexec_nonblock(fd: std::os::fd::BorrowedFd<'_>) -> Result<()> {
+    let raw = fd.as_raw_fd();
+    let fd_flags = nix::fcntl::FdFlag::from_bits_truncate(
+        nix::fcntl::fcntl(raw, nix::fcntl::FcntlArg::F_GETFD)
+            .map_err(|e| CliError::runtime(e.to_string()))?,
+    );
+    nix::fcntl::fcntl(
+        raw,
+        nix::fcntl::FcntlArg::F_SETFD(fd_flags | nix::fcntl::FdFlag::FD_CLOEXEC),
+    )
+    .map_err(|e| CliError::runtime(e.to_string()))?;
+    let fl = nix::fcntl::OFlag::from_bits_truncate(
+        nix::fcntl::fcntl(raw, nix::fcntl::FcntlArg::F_GETFL)
+            .map_err(|e| CliError::runtime(e.to_string()))?,
+    );
+    nix::fcntl::fcntl(
+        raw,
+        nix::fcntl::FcntlArg::F_SETFL(fl | nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .map_err(|e| CliError::runtime(e.to_string()))?;
+    Ok(())
+}
+
+fn open_tty_slave_nonblocking(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (nix::fcntl::OFlag::O_NONBLOCK
+                | nix::fcntl::OFlag::O_NOCTTY
+                | nix::fcntl::OFlag::O_CLOEXEC)
+                .bits(),
+        )
+        .open(path)
+}
+
+fn set_nonblocking_with_saved(file: &std::fs::File) -> Result<nix::fcntl::OFlag> {
+    let flags = nix::fcntl::OFlag::from_bits_truncate(
+        nix::fcntl::fcntl(file.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+            .map_err(|e| CliError::runtime(e.to_string()))?,
+    );
+    nix::fcntl::fcntl(
+        file.as_raw_fd(),
+        nix::fcntl::FcntlArg::F_SETFL(flags | nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .map_err(|e| CliError::runtime(e.to_string()))?;
+    Ok(flags)
+}
+
+fn try_open_private_tty_device(
+    fd: std::os::fd::BorrowedFd<'_>,
+    expected_rdev: Option<u64>,
+) -> Option<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    if !fd.is_terminal() {
+        return None;
+    }
+    let path = nix::unistd::ttyname(fd).ok()?;
+    // On macOS/XNU, `/dev/tty` returns POLLNVAL from poll(2) (BUG-004). Never
+    // open `/dev/tty` even if stdin itself was opened via `/dev/tty`.
+    if path == std::path::Path::new("/dev/tty") {
+        return None;
+    }
+    let file = open_tty_slave_nonblocking(&path).ok()?;
+    if let Some(want_rdev) = expected_rdev
+        && file.metadata().ok().map(|m| m.rdev()) != Some(want_rdev)
+    {
+        return None;
+    }
+    Some(file)
+}
+
+/// Opens an independent non-blocking handle for attach input.
+///
+/// For TTY stdin, opens the real PTY slave device (`ttyname`, e.g.
+/// `/dev/ttys003` on macOS) rather than `"/dev/tty"` (whose `poll(2)` returns
+/// `POLLNVAL` on macOS/XNU) and verifies device identity (`st_rdev`) so
+/// `stdin`'s shared open file description is NEVER mutated with `O_NONBLOCK`.
+/// If `stdin` itself was opened via `/dev/tty`, falls back to `stdout`'s real
+/// PTY slave path before failing closed (`input_tty_open_failed`).
+fn open_input_source_from(
+    stdin: std::os::fd::BorrowedFd<'_>,
+    stdout: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<NonBlockingFile> {
+    if stdin.is_terminal() {
+        let stdin_rdev = nix::sys::stat::fstat(stdin.as_raw_fd())
+            .ok()
+            .and_then(|st| u64::try_from(st.st_rdev).ok());
+        if let Some(file) = try_open_private_tty_device(stdin, stdin_rdev) {
+            return Ok(NonBlockingFile::from_private(file));
+        }
+        if let Some(out) = stdout
+            && let Some(file) = try_open_private_tty_device(out, None)
+        {
+            return Ok(NonBlockingFile::from_private(file));
+        }
+        return Err(CliError::runtime("input_tty_open_failed"));
+    }
+    let owned = stdin.try_clone_to_owned()?;
+    NonBlockingFile::from_shared(std::fs::File::from(owned))
+}
+
+fn open_input_source() -> Result<NonBlockingFile> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    open_input_source_from(stdin.as_fd(), Some(stdout.as_fd()))
+}
+
+fn send_chunk(
+    tx: &tokio::sync::mpsc::Sender<InputChunk>,
+    signal: &AtomicBool,
+    mut next: InputChunk,
+) -> bool {
+    loop {
+        if signal.load(Ordering::Relaxed) {
+            return false;
+        }
+        match tx.try_send(next) {
+            Ok(()) => return true,
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return false,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(value)) => {
+                next = value;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 struct InputReader {
     stop: Arc<AtomicBool>,
+    wake_w: Option<OwnedFd>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    poll_ticks: Arc<AtomicU64>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl InputReader {
     fn start() -> Result<(tokio::sync::mpsc::Receiver<InputChunk>, Self)> {
-        let path = if std::io::stdin().is_terminal() {
-            "/dev/tty"
-        } else {
-            "/dev/stdin"
-        };
-        let file = std::fs::File::open(path)?;
-        let flags = nix::fcntl::OFlag::from_bits_truncate(
-            nix::fcntl::fcntl(file.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
-                .map_err(|e| CliError::runtime(e.to_string()))?,
-        );
-        nix::fcntl::fcntl(
-            file.as_raw_fd(),
-            nix::fcntl::FcntlArg::F_SETFL(flags | nix::fcntl::OFlag::O_NONBLOCK),
-        )
-        .map_err(|e| CliError::runtime(e.to_string()))?;
+        let source = open_input_source()?;
+        Self::start_with_source(source, INPUT_POLL_TIMEOUT_MS)
+    }
+
+    fn start_with_source(
+        source: NonBlockingFile,
+        poll_timeout_ms: u16,
+    ) -> Result<(tokio::sync::mpsc::Receiver<InputChunk>, Self)> {
+        let (wake_r, wake_w) =
+            nix::unistd::pipe().map_err(|e| CliError::runtime(e.to_string()))?;
+        set_fd_cloexec_nonblock(wake_r.as_fd())?;
+        set_fd_cloexec_nonblock(wake_w.as_fd())?;
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
+        let poll_ticks = Arc::new(AtomicU64::new(0));
+        let ticks = poll_ticks.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(16);
-        let worker = std::thread::spawn(move || {
-            let mut buffer = [0u8; 8192];
-            while !signal.load(Ordering::Relaxed) {
-                let mut polls = [nix::poll::PollFd::new(
-                    file.as_fd(),
-                    nix::poll::PollFlags::POLLIN,
-                )];
-                let next = match nix::poll::poll(&mut polls, 50u16) {
-                    Ok(0) => continue,
-                    Err(nix::errno::Errno::EINTR) => continue,
-                    Err(error) => Err(std::io::Error::from(error)),
-                    Ok(_) => match (&file).read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(n) => Ok(buffer[..n].to_vec()),
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
-                        Err(error) => Err(error),
-                    },
-                };
-                let failed = next.is_err();
-                let mut next = next;
-                loop {
-                    if signal.load(Ordering::Relaxed) {
+        let worker = std::thread::Builder::new()
+            .name("sanctuary-attach-input".to_owned())
+            .spawn(move || {
+                let mut buffer = [0u8; 8192];
+                while !signal.load(Ordering::Relaxed) {
+                    let mut polls = [
+                        nix::poll::PollFd::new(source.as_fd(), nix::poll::PollFlags::POLLIN),
+                        nix::poll::PollFd::new(wake_r.as_fd(), nix::poll::PollFlags::POLLIN),
+                    ];
+                    ticks.fetch_add(1, Ordering::Relaxed);
+                    match nix::poll::poll(&mut polls, poll_timeout_ms) {
+                        Ok(0) => continue,
+                        Err(nix::errno::Errno::EINTR) => continue,
+                        Err(error) => {
+                            let _ = send_chunk(&tx, &signal, Err(std::io::Error::from(error)));
+                            break;
+                        }
+                        Ok(_) => {}
+                    }
+                    if signal.load(Ordering::Relaxed)
+                        || polls[1].revents().is_some_and(|r| !r.is_empty())
+                    {
                         break;
                     }
-                    match tx.try_send(next) {
-                        Ok(()) => break,
-                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
-                        Err(tokio::sync::mpsc::error::TrySendError::Full(value)) => {
-                            next = value;
-                            std::thread::sleep(Duration::from_millis(5));
+                    let Some(revents) = polls[0].revents() else {
+                        let _ = send_chunk(
+                            &tx,
+                            &signal,
+                            Err(std::io::Error::other("input_poll_unknown_revents")),
+                        );
+                        break;
+                    };
+                    let hangup = match classify_poll_revents(revents) {
+                        PollAction::Wait => continue,
+                        PollAction::InvalidFd => {
+                            let _ = send_chunk(
+                                &tx,
+                                &signal,
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "input_poll_pollnval",
+                                )),
+                            );
+                            break;
                         }
+                        PollAction::PollError => {
+                            let _ = send_chunk(
+                                &tx,
+                                &signal,
+                                Err(std::io::Error::other("input_poll_error")),
+                            );
+                            break;
+                        }
+                        PollAction::Read { hangup } => hangup,
+                    };
+                    let next = match source.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => Ok(buffer[..n].to_vec()),
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if hangup {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(error)
+                            if hangup
+                                && error.raw_os_error() == Some(nix::errno::Errno::EIO as i32) =>
+                        {
+                            // Linux returns EIO from read(2) on a hung-up PTY slave.
+                            break;
+                        }
+                        Err(error) => Err(error),
+                    };
+                    let failed = next.is_err();
+                    if !send_chunk(&tx, &signal, next) || failed || tx.is_closed() {
+                        break;
                     }
                 }
-                if failed || tx.is_closed() {
-                    break;
-                }
-            }
-            let _ = nix::fcntl::fcntl(file.as_raw_fd(), nix::fcntl::FcntlArg::F_SETFL(flags));
-        });
+                // `source` drops here, restoring shared stdin flags if any.
+                drop(source);
+            })
+            .map_err(|e| CliError::runtime(e.to_string()))?;
         Ok((
             rx,
             Self {
                 stop,
+                wake_w: Some(wake_w),
+                poll_ticks,
                 worker: Some(worker),
             },
         ))
+    }
+
+    #[cfg(test)]
+    fn poll_ticks(&self) -> u64 {
+        self.poll_ticks.load(Ordering::Relaxed)
     }
 }
 impl Drop for InputReader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(wake) = self.wake_w.take() {
+            let _ = nix::unistd::write(&wake, &[1u8]);
+            drop(wake);
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -477,9 +748,18 @@ pub async fn attach(
     eprintln!("[haligward-sanctuary] Attached to {execution} (backend=native, detach={chord})");
     let mut scroll = ScrollModeFilter::new(mode);
     let mut coalescer = OutputCoalescer::default();
-    let mut timer = tokio::time::interval(Duration::from_millis(8));
     let result: Result<()> = async {
         loop {
+            let flush_deadline = coalescer.next_deadline();
+            let flush_sleep = async {
+                match flush_deadline {
+                    Some(deadline) => {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                        deadline
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 frame = frames.recv() => match frame.transpose()?.flatten() {
                     None => break,
@@ -505,7 +785,7 @@ pub async fn attach(
                 _ = term.recv() => break,
                 _ = hup.recv() => break,
                 _ = interrupt.recv() => break,
-                _ = timer.tick() => output(&coalescer.tick(Instant::now()))?,
+                deadline = flush_sleep => output(&coalescer.tick(Instant::now().max(deadline)))?,
             }
         }
         Ok(())
@@ -546,6 +826,241 @@ mod tests {
         assert_eq!(
             after.local_flags - termios::LocalFlags::PENDIN,
             before.local_flags - termios::LocalFlags::PENDIN
+        );
+        Ok(())
+    }
+
+    fn process_cpu_time() -> Result<Duration> {
+        let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF)
+            .map_err(|e| CliError::runtime(e.to_string()))?;
+        let to_dur = |tv: nix::sys::time::TimeVal| -> Duration {
+            let secs = u64::try_from(tv.tv_sec().max(0)).unwrap_or(0);
+            let micros = u32::try_from(tv.tv_usec().max(0)).unwrap_or(0);
+            Duration::new(secs, micros.saturating_mul(1_000))
+        };
+        Ok(to_dur(usage.user_time()) + to_dur(usage.system_time()))
+    }
+
+    // Regression test for BUG-004 (P0-B): exercises the production
+    // `open_input_source_from` path on a real PTY slave, asserting:
+    //  1. The original slave fd's O_NONBLOCK flag is NEVER mutated (private
+    //     open file description).
+    //  2. Idle `poll(2)` genuinely blocks ~50ms per tick (`3..=15` ticks over
+    //     300ms, zero POLLNVAL busy-spin) with low CPU.
+    //  3. Live input arrives promptly, Drop wakes instantly via self-pipe
+    //     (`< 50ms` against a 500ms poll timeout), and PTY master hangup exits
+    //     cleanly without spinning.
+    #[tokio::test]
+    async fn input_reader_real_pty_idle_blocks_without_busy_spin() -> Result<()> {
+        let pty = nix::pty::openpty(None, None).map_err(|e| CliError::runtime(e.to_string()))?;
+        let orig_flags = nix::fcntl::OFlag::from_bits_truncate(
+            nix::fcntl::fcntl(pty.slave.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+                .map_err(|e| CliError::runtime(e.to_string()))?,
+        );
+        let source = open_input_source_from(pty.slave.as_fd(), None)?;
+        let after_flags = nix::fcntl::OFlag::from_bits_truncate(
+            nix::fcntl::fcntl(pty.slave.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+                .map_err(|e| CliError::runtime(e.to_string()))?,
+        );
+        assert_eq!(
+            orig_flags, after_flags,
+            "open_input_source_from must not mutate the original TTY fd flags"
+        );
+        let (mut rx, reader) = InputReader::start_with_source(source, 50)?;
+
+        let cpu_before = process_cpu_time()?;
+        let wall_before = Instant::now();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let wall_elapsed = wall_before.elapsed();
+        let cpu_delta = process_cpu_time()?.saturating_sub(cpu_before);
+        let ticks = reader.poll_ticks();
+
+        // At 50ms per tick over ~300ms, poll(2) should execute ~6-7 times
+        // (never thousands of times as in the macOS /dev/tty POLLNVAL spin).
+        assert!(
+            (3..=15).contains(&ticks),
+            "expected ~6 poll ticks over {:?}, got {ticks} (possible busy-spin or stall)",
+            wall_elapsed
+        );
+        assert!(
+            cpu_delta < Duration::from_millis(120),
+            "idle InputReader burned {:?} CPU in {:?} wall time ({ticks} ticks)",
+            cpu_delta,
+            wall_elapsed
+        );
+
+        // Live input arrives promptly without waiting for a full timeout.
+        let mut master = std::fs::File::from(pty.master);
+        master.write_all(b"ping-pty\n")?;
+        master.flush()?;
+        let received = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .map_err(|_| CliError::runtime("timed_out_waiting_for_pty_input"))?
+            .ok_or_else(|| CliError::runtime("input_channel_closed_early"))??;
+        assert_eq!(received, b"ping-pty\n");
+        drop(reader);
+
+        // Self-pipe wakeup check with a 500ms poll timeout: Drop must wake in
+        // < 50ms (>10x faster than the timeout), proving the wake pipe works.
+        let pty_wake =
+            nix::pty::openpty(None, None).map_err(|e| CliError::runtime(e.to_string()))?;
+        let source_wake = open_input_source_from(pty_wake.slave.as_fd(), None)?;
+        let (_rx_wake, reader_wake) = InputReader::start_with_source(source_wake, 500)?;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let drop_start = Instant::now();
+        drop(reader_wake);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(60),
+            "InputReader::drop took {:?} against 500ms timeout; wake pipe did not interrupt poll",
+            drop_start.elapsed()
+        );
+
+        // Hangup check: closing the PTY master must terminate a fresh reader
+        // cleanly without spinning on POLLHUP.
+        let pty2 = nix::pty::openpty(None, None).map_err(|e| CliError::runtime(e.to_string()))?;
+        let source2 = open_input_source_from(pty2.slave.as_fd(), None)?;
+        let (mut rx2, reader2) = InputReader::start_with_source(source2, 50)?;
+        drop(pty2.master);
+        drop(pty2.slave);
+        let hup_res = tokio::time::timeout(Duration::from_secs(2), rx2.recv())
+            .await
+            .map_err(|_| CliError::runtime("timed_out_waiting_for_pty_hup"))?;
+        assert!(
+            hup_res.is_none(),
+            "expected clean EOF on PTY hangup, got {hup_res:?}"
+        );
+        assert!(
+            reader2.poll_ticks() <= 20,
+            "POLLHUP spun {} ticks",
+            reader2.poll_ticks()
+        );
+        Ok(())
+    }
+
+    // Negative control for BUG-004: POLLNVAL/POLLERR must never be treated as
+    // readable. On macOS with a controlling /dev/tty, also verify opening
+    // /dev/tty directly terminates immediately on POLLNVAL instead of spinning.
+    #[tokio::test]
+    async fn input_reader_pollnval_classification_and_negative_control() -> Result<()> {
+        use nix::poll::PollFlags;
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLNVAL),
+            PollAction::InvalidFd
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLIN | PollFlags::POLLNVAL),
+            PollAction::InvalidFd
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLERR),
+            PollAction::PollError
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLIN),
+            PollAction::Read { hangup: false }
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLHUP),
+            PollAction::Read { hangup: true }
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLIN | PollFlags::POLLHUP),
+            PollAction::Read { hangup: true }
+        );
+        assert_eq!(
+            classify_poll_revents(PollFlags::POLLHUP | PollFlags::POLLERR),
+            PollAction::Read { hangup: true }
+        );
+        assert_eq!(classify_poll_revents(PollFlags::empty()), PollAction::Wait);
+
+        #[cfg(target_os = "macos")]
+        if let Ok(dev_tty) = open_tty_slave_nonblocking(std::path::Path::new("/dev/tty")) {
+            let (mut rx, reader) =
+                InputReader::start_with_source(NonBlockingFile::from_private(dev_tty), 50)?;
+            let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .map_err(|_| CliError::runtime("dev_tty_negative_control_timed_out"))?;
+            match first {
+                Some(Err(err)) => assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput),
+                other => {
+                    return Err(CliError::runtime(format!(
+                        "expected InvalidInput on macOS /dev/tty POLLNVAL, got {other:?}"
+                    )));
+                }
+            }
+            assert!(
+                reader.poll_ticks() <= 2,
+                "/dev/tty negative control spun {} ticks",
+                reader.poll_ticks()
+            );
+        }
+        Ok(())
+    }
+
+    // Regression test: NonBlockingFile restores shared fd flags on Drop
+    // (including early-error paths), OutputCoalescer::next_deadline schedules
+    // exact flush deadlines with zero idle wakeups, and InputReader::drop
+    // terminates promptly even when the consumer stops draining a full channel.
+    #[test]
+    fn nonblocking_file_restores_flags_and_coalescer_deadline_is_exact() -> Result<()> {
+        let (r, _w) = nix::unistd::pipe().map_err(|e| CliError::runtime(e.to_string()))?;
+        let r_clone = r.try_clone()?;
+        let before = nix::fcntl::OFlag::from_bits_truncate(
+            nix::fcntl::fcntl(r.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+                .map_err(|e| CliError::runtime(e.to_string()))?,
+        );
+        assert!(!before.contains(nix::fcntl::OFlag::O_NONBLOCK));
+        {
+            let _guard = NonBlockingFile::from_shared(std::fs::File::from(r_clone))?;
+            let during = nix::fcntl::OFlag::from_bits_truncate(
+                nix::fcntl::fcntl(r.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+                    .map_err(|e| CliError::runtime(e.to_string()))?,
+            );
+            assert!(during.contains(nix::fcntl::OFlag::O_NONBLOCK));
+        }
+        let after = nix::fcntl::OFlag::from_bits_truncate(
+            nix::fcntl::fcntl(r.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)
+                .map_err(|e| CliError::runtime(e.to_string()))?,
+        );
+        assert!(!after.contains(nix::fcntl::OFlag::O_NONBLOCK));
+
+        let mut c = OutputCoalescer::default();
+        assert!(c.next_deadline().is_none());
+        let t0 = Instant::now();
+        // Leading write flushes immediately -> still idle (None).
+        assert_eq!(c.push(b"a", t0), b"a");
+        assert!(c.next_deadline().is_none());
+        // Immediate second write is coalesced with a 16ms deadline.
+        assert!(c.push(b"b", t0 + Duration::from_millis(1)).is_empty());
+        let d = c.next_deadline().ok_or_else(|| CliError::runtime("missing_deadline"))?;
+        assert_eq!(d, t0 + Duration::from_millis(17));
+        assert_eq!(c.tick(d), b"b");
+        assert!(c.next_deadline().is_none());
+
+        // Full-channel InputReader drop must not deadlock even when the 16-slot
+        // channel is genuinely saturated (>16 reads of 8192 bytes each).
+        let (pr, pw) = nix::unistd::pipe().map_err(|e| CliError::runtime(e.to_string()))?;
+        set_fd_cloexec_nonblock(pw.as_fd())?;
+        let (_rx, reader) = InputReader::start_with_source(
+            NonBlockingFile::from_shared(std::fs::File::from(pr))?,
+            500,
+        )?;
+        let mut pw_file = std::fs::File::from(pw);
+        let chunk = vec![b'x'; 8192];
+        for _ in 0..24 {
+            match pw_file.write(&chunk) {
+                Ok(0) => break,
+                Ok(_) => std::thread::sleep(Duration::from_millis(2)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let start = Instant::now();
+        drop(reader);
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "full-channel InputReader drop stalled: {:?}",
+            start.elapsed()
         );
         Ok(())
     }

@@ -174,8 +174,8 @@ async fn handle(host: Arc<Host>, io: BoxIo, permit: OwnedSemaphorePermit) {
         }
         _ => {
             let resp = execute(&host, &req).await;
-            drop(permit);
             send(&mut w, &resp, timeout).await;
+            drop(permit);
         }
     }
 }
@@ -339,11 +339,27 @@ async fn serve_attach<W: AsyncWrite + Unpin>(
         return;
     }
     let _guard = AttachGuard(host.clone());
+    // Atomically snapshot replay and subscribe BEFORE resizing so the child's
+    // SIGWINCH redraw is captured in `output` without any drop or duplication.
+    let (replay, mut output) = session.attach_snapshot();
     if req.attach_rows > 0 && req.attach_cols > 0 {
-        let _ = session.resize(req.attach_rows, req.attach_cols);
+        let s = session.clone();
+        let (rows, cols) = (req.attach_rows, req.attach_cols);
+        match tokio::task::spawn_blocking(move || s.resize(rows, cols)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                send(&mut w, &response(error_code(&e), host.snapshot()), timeout).await;
+                return;
+            }
+            Err(_) => {
+                send(&mut w, &response("resize_failed", host.snapshot()), timeout).await;
+                return;
+            }
+        }
+    } else {
+        let s = session.clone();
+        let _ = tokio::task::spawn_blocking(move || s.signal_winch()).await;
     }
-    let mut output = session.subscribe();
-    let replay = session.replay();
     if !send(&mut w, &response("ok", host.snapshot()), timeout).await {
         return;
     }
@@ -355,7 +371,19 @@ async fn serve_attach<W: AsyncWrite + Unpin>(
     let (mut frames, reader_task) = spawn_frame_reader(reader);
     let mut exited = session.exited();
     let mut shutdown = host.shutdown_rx();
+    // Coalesce live resize bursts so at most ONE blocking resize/scan runs at
+    // a time while `output.recv()` keeps pumping concurrently with zero stalls.
+    let mut resize_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut pending_resize: Option<(u16, u16)> = None;
     loop {
+        let resize_done = async {
+            match resize_task.as_mut() {
+                Some(handle) => {
+                    let _ = handle.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             out = output.recv() => match out {
                 Ok(data) => {
@@ -380,13 +408,30 @@ async fn serve_attach<W: AsyncWrite + Unpin>(
                         }
                     }
                     "resize" => {
-                        let _ = session.resize(f.rows, f.cols);
+                        if resize_task.is_none() {
+                            let s = session.clone();
+                            let (rows, cols) = (f.rows, f.cols);
+                            resize_task = Some(tokio::task::spawn_blocking(move || {
+                                let _ = s.resize(rows, cols);
+                            }));
+                        } else {
+                            pending_resize = Some((f.rows, f.cols));
+                        }
                     }
                     "detach" => {
                         send(&mut w, &frame("detach", Vec::new()), timeout).await;
                         break;
                     }
                     _ => break,
+                }
+            }
+            () = resize_done => {
+                resize_task = None;
+                if let Some((rows, cols)) = pending_resize.take() {
+                    let s = session.clone();
+                    resize_task = Some(tokio::task::spawn_blocking(move || {
+                        let _ = s.resize(rows, cols);
+                    }));
                 }
             }
             () = crate::util::until_true(&mut exited) => {
@@ -450,6 +495,15 @@ async fn accept_loop(
             }
         }
     }
+    // Wait for in-flight non-streaming RPCs (notably `stop`, which triggers
+    // shutdown before writing its response frame) to flush their reply before
+    // `run()` tears down the daemon process.
+    let drain = io_timeout(&host).max(Duration::from_secs(7));
+    let _ = tokio::time::timeout(
+        drain,
+        slots.acquire_many(u32::try_from(MAX_CONCURRENT_RPC).unwrap_or(32)),
+    )
+    .await;
 }
 
 async fn dispatcher(host: Arc<Host>) {

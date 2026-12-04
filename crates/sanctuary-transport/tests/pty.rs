@@ -98,3 +98,126 @@ async fn tmux_missing_fails_closed() -> TestResult {
     assert!(String::from_utf8_lossy(&out.stderr).contains("tmux_unavailable"));
     Ok(())
 }
+
+// Regression test for BUG-003 (P0-A): when a TUI workload (wrapped by a parent
+// process that places the TUI in a separate PGID) is already running at the
+// default 40x120 size, attaching at 45x201 must immediately trigger SIGWINCH
+// and stream the 45x201 redraw without dropping bytes; subsequent live resize
+// frames AND same-size re-attach must also deliver SIGWINCH + updated winsize.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attach_resizes_running_nested_pgid_tui_on_initial_and_live_resize() -> TestResult {
+    let home = tmp_home()?;
+    let script_path = home.path().join("nested_tui.py");
+    let script = r#"import fcntl, os, signal, struct, sys, termios, time
+
+def winsize():
+    buf = fcntl.ioctl(0, termios.TIOCGWINSZ, b'\x00' * 8)
+    r, c, _, _ = struct.unpack('HHHH', buf)
+    return r, c
+
+pid = os.fork()
+if pid == 0:
+    os.setpgrp()
+    fd = os.open('/dev/tty', os.O_RDONLY)
+    os.close(fd)
+    count = [0]
+    def on_winch(_sig, _frame):
+        count[0] += 1
+        r, c = winsize()
+        sys.stdout.write(f'REDRAW#{count[0]}:{r}x{c}\n')
+        sys.stdout.flush()
+    signal.signal(signal.SIGWINCH, on_winch)
+    r, c = winsize()
+    sys.stdout.write(f'READY:{r}x{c}\n')
+    sys.stdout.flush()
+    while True:
+        time.sleep(10)
+else:
+    os.waitpid(pid, 0)
+"#;
+    std::fs::write(&script_path, script)?;
+
+    let mut c = cfg(home.path(), "pty-winch")?;
+    c.mode = WireMode::Interactive;
+    c.cmd = Some(format!("exec python3 -u {}", script_path.display()));
+    let host = start(c).await?;
+
+    // Wait until the nested TUI child is up and running at the default 40x120.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        let obs = call(&host.cfg, "observe", |_| {}).await?;
+        let text = obs
+            .runner
+            .map(|r| String::from_utf8_lossy(&r.data).into_owned())
+            .unwrap_or_default();
+        if text.contains("READY:40x120") {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "nested TUI never became READY:40x120");
+
+    // Initial attach at 45x201 must trigger SIGWINCH and deliver the redraw
+    // exactly once across replay + live output (zero drops, zero duplicates).
+    let (resp, mut stream) = client(&host.cfg).attach_stream("pty-winch", 45, 201).await?;
+    assert_eq!(resp.code, "ok");
+    let seen1 = read_until(&mut stream, "REDRAW#1:45x201", Duration::from_secs(10)).await?;
+    assert_eq!(
+        seen1.matches("READY:40x120").count(),
+        1,
+        "READY marker should appear exactly once: {seen1:?}"
+    );
+    assert_eq!(
+        seen1.matches("REDRAW#1:45x201").count(),
+        1,
+        "REDRAW#1 marker should appear exactly once: {seen1:?}"
+    );
+
+    // Live resize frame to 55x180 must trigger a second redraw.
+    stream
+        .send_frame(&AttachFrame {
+            kind: "resize".to_owned(),
+            rows: 55,
+            cols: 180,
+            ..AttachFrame::default()
+        })
+        .await?;
+    read_until(&mut stream, "REDRAW#2:55x180", Duration::from_secs(10)).await?;
+
+    // Detach cleanly, then re-attach at the SAME 55x180 size (verifies explicit
+    // SIGWINCH delivery even when XNU TIOCSWINSZ sees an unchanged size).
+    stream
+        .send_frame(&AttachFrame {
+            kind: "detach".to_owned(),
+            ..AttachFrame::default()
+        })
+        .await?;
+    let _ = read_until(&mut stream, "", Duration::from_secs(2)).await;
+    drop(stream);
+
+    // Wait briefly for server AttachGuard to release attach_active.
+    let mut stream2 = None;
+    let reattach_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < reattach_deadline {
+        match client(&host.cfg).attach_stream("pty-winch", 55, 180).await {
+            Ok((r, s)) if r.code == "ok" => {
+                stream2 = Some(s);
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+    let mut stream2 = stream2.ok_or("re-attach failed")?;
+    read_until(&mut stream2, "REDRAW#3:55x180", Duration::from_secs(10)).await?;
+    stream2
+        .send_frame(&AttachFrame {
+            kind: "detach".to_owned(),
+            ..AttachFrame::default()
+        })
+        .await?;
+    drop(stream2);
+    stop(host).await?;
+    Ok(())
+}

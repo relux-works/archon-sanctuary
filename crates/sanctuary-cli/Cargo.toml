@@ -10,7 +10,7 @@ name = "haligward-sanctuary"
 path = "src/main.rs"
 
 [dependencies]
-nix = { version = "0.29", features = ["fs", "poll", "process", "signal", "term"] }
+nix = { version = "0.29", features = ["fs", "poll", "process", "resource", "signal", "term"] }
 rustix = { version = "1", features = ["termios"] }
 sanctuary-core = { path = "../sanctuary-core" }
 sanctuary-store = { path = "../sanctuary-store" }

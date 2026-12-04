@@ -10,6 +10,7 @@ base64 = "0.22"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 hex = "0.4"
 nix = { version = "0.29", features = ["fs", "ioctl", "process", "signal", "socket", "term", "user"] }
+pty-process = "0.5"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 regex = "1"
 ring = "0.17"
