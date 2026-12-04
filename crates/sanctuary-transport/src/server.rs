@@ -96,8 +96,8 @@ pub(crate) async fn execute(host: &Arc<Host>, req: &Request) -> Response {
             Ok(())
         }
         ControlOp::Enqueue => host.op_enqueue(req).await.map(|p| interrupted = p),
-        ControlOp::Hold => host.op_fence(false),
-        ControlOp::Release => host.op_fence(true),
+        ControlOp::Hold => host.op_fence(false).await,
+        ControlOp::Release => host.op_fence(true).await,
         ControlOp::Stop => match host.op_stop().await {
             Ok(r) => {
                 let stopped = r.code == "stopped";
@@ -523,6 +523,16 @@ async fn dispatcher(host: Arc<Host>) {
             for _ in 0..64 {
                 if !matches!(host.deliver_one().await, Ok(true)) {
                     break;
+                }
+                // Give external script runners (e.g. `run_lead.sh` echoing
+                // `applied` just before spawning its agent child) a brief
+                // settle window so `deliver_one`'s descendant gate observes the
+                // spawned child before piping the next queued notice.
+                if host.external_runner_pid().is_some() && host.has_queued_records() {
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                        () = crate::util::until_true(&mut shutdown) => break,
+                    }
                 }
             }
         }

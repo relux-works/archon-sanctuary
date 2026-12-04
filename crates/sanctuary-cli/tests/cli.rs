@@ -712,3 +712,131 @@ done"#;
     );
     Ok(())
 }
+
+// Regression test for BUG-006: operator CLI exposes `hold` and `release`
+// commands cleanly against a live headless session.
+#[test]
+fn cli_hold_and_release_fence_commands() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tempfile::Builder::new()
+        .prefix("sfence-")
+        .tempdir_in("/tmp")?;
+    let bin = env!("CARGO_BIN_EXE_haligward-sanctuary");
+    let home_str = home.path().to_str().ok_or("non-utf8 tempdir")?;
+    let invoke = |args: &[&str]| {
+        Command::new(bin)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("TMPDIR", "/tmp")
+            .args(args)
+            .output()
+    };
+    struct StopGuard<'a> {
+        bin: &'a str,
+        home: &'a std::path::Path,
+        exec: &'a str,
+    }
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(h) = self.home.to_str() {
+                let _ = Command::new(self.bin)
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", self.home)
+                    .env("TMPDIR", "/tmp")
+                    .args(["stop", "--execution", self.exec, "--home", h])
+                    .output();
+            }
+        }
+    }
+    let _guard = StopGuard {
+        bin,
+        home: home.path(),
+        exec: "fence-cli",
+    };
+
+    let plan_path = home.path().join("plan.json");
+    std::fs::write(
+        &plan_path,
+        serde_json::json!({
+            "binary": bin,
+            "args": ["__nop-runner"],
+            "cwd": home_str,
+        })
+        .to_string(),
+    )?;
+    let plan_str = plan_path.to_str().ok_or("non-utf8 plan path")?;
+    let started = invoke(&[
+        "start",
+        "--execution",
+        "fence-cli",
+        "--home",
+        home_str,
+        "--adapter",
+        "json-fixture",
+        "--plan",
+        plan_str,
+        "--fresh",
+        "--detach",
+    ])?;
+    assert!(
+        started.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    let held = invoke(&["hold", "--execution", "fence-cli", "--home", home_str])?;
+    assert!(
+        held.status.success(),
+        "hold failed: {}",
+        String::from_utf8_lossy(&held.stderr)
+    );
+    let held_json: Value = serde_json::from_slice(&held.stdout)?;
+    assert_eq!(held_json["code"], "ok");
+    assert_eq!(held_json["state"]["fence"], "held");
+
+    // Enqueue while held: stays queued until `release`.
+    let enq = invoke(&[
+        "enqueue",
+        "--execution",
+        "fence-cli",
+        "--home",
+        home_str,
+        "--id",
+        "held-1",
+        "--prompt",
+        "wait for release",
+    ])?;
+    assert!(enq.status.success());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mid: Value = serde_json::from_slice(
+        &invoke(&["status", "--execution", "fence-cli", "--home", home_str])?.stdout,
+    )?;
+    assert_eq!(mid["state"]["records"][0]["state"], "queued");
+
+    let released = invoke(&["release", "--execution", "fence-cli", "--home", home_str])?;
+    assert!(
+        released.status.success(),
+        "release failed: {}",
+        String::from_utf8_lossy(&released.stderr)
+    );
+    let rel_json: Value = serde_json::from_slice(&released.stdout)?;
+    assert_eq!(rel_json["code"], "ok");
+    assert_eq!(rel_json["state"]["fence"], "open");
+
+    // Wait for `held-1` to flush to `applied` after release.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut applied = false;
+    while std::time::Instant::now() < deadline {
+        let st: Value = serde_json::from_slice(
+            &invoke(&["status", "--execution", "fence-cli", "--home", home_str])?.stdout,
+        )?;
+        if st["state"]["records"][0]["state"] == "applied" {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(applied, "queued notice did not flush after CLI release");
+    Ok(())
+}

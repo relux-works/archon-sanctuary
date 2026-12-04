@@ -162,8 +162,8 @@ pub async fn run(args: &[String]) -> Result<u8> {
         }
         "attach" => attach(args).await,
         "freeze" | "unfreeze" => freeze(command, args).await,
-        "status" | "observe" | "enqueue" | "send" | "stop" | "switch-mode" | "goal" | "hooks"
-        | "reminders" | "model" => rpc(command, args).await,
+        "status" | "observe" | "enqueue" | "send" | "hold" | "release" | "stop"
+        | "switch-mode" | "goal" | "hooks" | "reminders" | "model" => rpc(command, args).await,
         "help" | "--help" | "-help" | "-h" => {
             println!("{}", render_guide(None, "default"));
             Ok(0)
@@ -340,7 +340,7 @@ pub(crate) fn render_guide(state: Option<&State>, execution: &str) -> String {
     if access == WireAccessMode::Locked {
         text.push_str("External attach, prompts, and goals are locked; use the injected self-token for authorized self goals.\n");
     }
-    text.push_str("\nCommands: start serve up list doctor guide status inspect features wait enqueue send observe stop request rules goal hooks reminders model freeze unfreeze switch-mode attach\nGoal: set --objective TEXT [--step 'objective::check-command'], status, advance/complete, clear.\nHooks: add/subscribe-supervisor, list, remove --id ID, clear. Default events: intervention_needed,goal_stalled,goal_completed.\nReminders: add --prompt TEXT (--every 30m | --after 1h | --on goal_step), list, remove, clear.\nFeatures: list, get KEY, set KEY VALUE. Attach detach chord: ctrl-] d; send the prefix twice for a literal byte.\n");
+    text.push_str("\nCommands: start serve up list doctor guide status inspect features wait enqueue send observe hold release stop request rules goal hooks reminders model freeze unfreeze switch-mode attach\nGoal: set --objective TEXT [--step 'objective::check-command'], status, advance/complete, clear.\nHooks: add/subscribe-supervisor, list, remove --id ID, clear. Default events: intervention_needed,goal_stalled,goal_completed.\nReminders: add --prompt TEXT (--every 30m | --after 1h | --on goal_step), list, remove, clear.\nFeatures: list, get KEY, set KEY VALUE. Attach detach chord: ctrl-] d; send the prefix twice for a literal byte.\n");
     if let Some(goal) = &s.goal {
         text.push_str(&format!(
             "\nGoal: {} ({}; step {})\n",
@@ -607,6 +607,8 @@ pub(crate) fn rpc_request(command: &str, args: &[String]) -> Result<(Flags, Requ
         ("status", _) => ("", "", "status"),
         ("observe", _) => ("offset", "", "observe"),
         ("enqueue" | "send", _) => ("id ref prompt", "urgent interrupt", "enqueue"),
+        ("hold", _) => ("", "", "hold"),
+        ("release", _) => ("", "", "release"),
         ("stop", _) => ("", "", "stop"),
         ("switch-mode", _) => ("mode interactive-backend", "", "switch_mode"),
         ("goal", "set") => (
@@ -634,7 +636,10 @@ pub(crate) fn rpc_request(command: &str, args: &[String]) -> Result<(Flags, Requ
         ("model", "revert") => ("", "", "model.revert"),
         _ => return Err(CliError::args(format!("unknown_{command}_subcommand"))),
     };
-    let remote = if matches!(command, "status" | "observe" | "enqueue" | "send" | "stop") {
+    let remote = if matches!(
+        command,
+        "status" | "observe" | "enqueue" | "send" | "hold" | "release" | "stop"
+    ) {
         REMOTE
     } else {
         COMMON

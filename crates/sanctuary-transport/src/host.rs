@@ -464,6 +464,25 @@ impl Host {
         lock(&self.interactive).clone()
     }
 
+    /// PID of an external headless runner child process (never the host's own
+    /// PID for the in-process nop runner).
+    pub(crate) fn external_runner_pid(&self) -> Option<i64> {
+        if self.interactive_active() || self.cfg.plan.is_none() {
+            return None;
+        }
+        let pid = self.lock().state.runner_pid;
+        let me = i64::from(std::process::id());
+        (pid > 1 && pid != me).then_some(pid)
+    }
+
+    pub(crate) fn has_queued_records(&self) -> bool {
+        self.lock()
+            .state
+            .records
+            .iter()
+            .any(|r| r.state == WireRecordState::Queued)
+    }
+
     pub(crate) fn interactive_gen(&self) -> watch::Receiver<u64> {
         self.interactive_gen_tx.subscribe()
     }
@@ -641,7 +660,7 @@ impl Host {
         }
         let explicit_input = self.cfg.input_state;
         let supervisor_hook = self.supervisor_hook();
-        self.commit(|_, s| {
+        let startup_unknown = self.commit(|_, s| {
             let mut g = guard_of(s);
             let in_flight = unknown_in_flight(s);
             if in_flight > 0 {
@@ -664,10 +683,25 @@ impl Host {
                 && !s.wake_hooks.iter().any(|h| h.id == hook.id) {
                     s.wake_hooks.make_mut().push(hook);
                 }
-            Ok(())
+            let queued = s
+                .records
+                .iter()
+                .filter(|r| r.state == WireRecordState::Queued)
+                .count();
+            Ok((s.fence == Some(WireFence::Unknown), s.epoch, in_flight, queued))
         })?;
         let selection = self.lock().state.selection.clone();
         let _ = sanctuary_store::write_selection_env(&self.cfg.state_dir, &selection);
+        if startup_unknown.0 {
+            let (_, epoch, in_flight, queued) = startup_unknown;
+            self.fire_event(
+                "intervention_needed",
+                &format!("fence:unknown:{epoch}:startup"),
+                &format!(
+                    "fence is unknown on startup (in_flight_unknown={in_flight}, queued={queued}); delivery paused until reconciled"
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -897,6 +931,27 @@ impl Host {
     /// One headless delivery: queued -> unknown -> runner write -> applied.
     /// Returns `Ok(true)` when a record was settled.
     pub(crate) async fn deliver_one(&self) -> Result<bool, TransportError> {
+        // Fast check without spawning `ps` on idle ticks: skip immediately when
+        // delivery is not admitted or there is nothing queued.
+        {
+            let inner = self.lock();
+            let s = &inner.state;
+            if core::admit_delivery(guard_of(s)).is_err()
+                || unknown_in_flight(s) > 0
+                || !s.records.iter().any(|r| r.state == WireRecordState::Queued)
+            {
+                return Ok(false);
+            }
+        }
+        // Gate external headless runners (e.g. `run_lead.sh` invoking a long-
+        // running `agy` child after echoing `applied`) while descendant work is
+        // still active so the next queued notice is not piped prematurely into
+        // a blocked stdin and timed out into `fence: unknown` (BUG-006).
+        if let Some(runner_pid) = self.external_runner_pid()
+            && !util::descendant_pids(runner_pid).await.is_empty()
+        {
+            return Ok(false);
+        }
         let mut link_guard = self.runner.lock().await;
         let Some(link) = link_guard.as_mut() else {
             return Ok(false);
@@ -920,6 +975,7 @@ impl Host {
             return Ok(false);
         };
         let id = record.notice.id.clone();
+        let seq = record.sequence;
         let result = self.drive_runner(link, &record, &selection).await;
         match result {
             Ok(()) => {
@@ -937,14 +993,200 @@ impl Host {
                 Ok(true)
             }
             Err(e) => {
-                let _ = self.commit(|_, s| {
-                    let g = core::mark_fence_unknown(guard_of(s));
-                    apply_guard(s, g);
-                    Ok(())
-                });
+                let transitioned = self
+                    .commit(|_, s| {
+                        let prev = s.fence;
+                        let g = core::mark_fence_unknown(guard_of(s));
+                        apply_guard(s, g);
+                        let queued = s
+                            .records
+                            .iter()
+                            .filter(|r| r.state == WireRecordState::Queued)
+                            .count();
+                        Ok((prev != Some(WireFence::Unknown), s.epoch, queued))
+                    })
+                    .unwrap_or((false, 0, 0));
+                drop(link_guard);
+                if transitioned.0 {
+                    let (_, epoch, queued) = transitioned;
+                    self.fire_event(
+                        "intervention_needed",
+                        &format!("fence:unknown:{epoch}:seq{seq}"),
+                        &format!(
+                            "fence transitioned to unknown (reason={}, blocked_id={id}, seq={seq}, queued={queued}); delivery paused until reconciled",
+                            e.code()
+                        ),
+                    );
+                }
                 Err(e)
             }
         }
+    }
+
+    /// Drains unread stdout from a live headless runner while `fence == Unknown`
+    /// and promotes any `Unknown` record whose delayed `applied` line has now
+    /// arrived. Once all `Unknown` records are proven applied and the runner is
+    /// healthy, reopens the fence through Lean-4-verified `core::reconcile_fence`
+    /// and wakes delivery (BUG-006; parity with Go `reconcileAppliedFixtureRecords`).
+    pub(crate) async fn reconcile_runner_applied(&self, blocking_lock: bool) -> bool {
+        if self.interactive_active() || self.is_shutting_down() {
+            return false;
+        }
+        let (execution, unknown_ids) = {
+            let inner = self.lock();
+            let s = &inner.state;
+            if s.frozen
+                || s.stop_requested
+                || s.security_stopped
+                || s.fence != Some(WireFence::Unknown)
+            {
+                return false;
+            }
+            let ids: Vec<String> = s
+                .records
+                .iter()
+                .filter(|r| r.state == WireRecordState::Unknown)
+                .map(|r| r.notice.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return false;
+            }
+            (s.execution.clone(), ids)
+        };
+        let mut link_guard = if blocking_lock {
+            self.runner.lock().await
+        } else {
+            match self.runner.try_lock() {
+                Ok(g) => g,
+                Err(_) => return false,
+            }
+        };
+        let Some(link) = link_guard.as_mut() else {
+            return false;
+        };
+        let Ok(st) = link
+            .client
+            .call(&runner_req("status", &execution, link.epoch))
+            .await
+        else {
+            return false;
+        };
+        if st.code != "ok" || st.overflow {
+            return false;
+        }
+        let runner_healthy = !st.exited && !st.overflow;
+        let mut matched_ids = HashSet::new();
+        for _ in 0..16 {
+            if link.offset >= st.offset {
+                break;
+            }
+            let mut read = runner_req("read", &execution, link.epoch);
+            read.offset = link.offset;
+            let Ok(resp) = link.client.call(&read).await else {
+                break;
+            };
+            if resp.code != "ok" {
+                break;
+            }
+            let next_offset = resp.offset;
+            if !resp.data.is_empty() {
+                self.append_output(link.offset, &resp.data);
+                link.partial.extend_from_slice(&resp.data);
+                while let Some(pos) = link.partial.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = link.partial.drain(..=pos).collect();
+                    let line = line
+                        .strip_suffix(b"\n")
+                        .unwrap_or(&line)
+                        .strip_suffix(b"\r")
+                        .unwrap_or(&line);
+                    for id in &unknown_ids {
+                        if applied_line_matches(&self.cfg.adapter, line, id) {
+                            matched_ids.insert(id.clone());
+                        }
+                    }
+                }
+                if link.partial.len() > RUNNER_PARTIAL_CAP {
+                    link.partial.clear();
+                }
+            }
+            if next_offset > link.offset {
+                let mut consume = runner_req("consume", &execution, link.epoch);
+                consume.offset = next_offset;
+                if !matches!(link.client.call(&consume).await, Ok(c) if c.code == "ok") {
+                    break;
+                }
+                link.offset = next_offset;
+            }
+            if resp.at_tail || resp.data.is_empty() {
+                break;
+            }
+        }
+        drop(link_guard);
+        if matched_ids.is_empty() {
+            return false;
+        }
+        let reopened = self
+            .commit(|_, s| {
+                if s.frozen
+                    || s.stop_requested
+                    || s.security_stopped
+                    || s.fence != Some(WireFence::Unknown)
+                {
+                    return Ok(false);
+                }
+                let indices: Vec<usize> = s
+                    .records
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.state == WireRecordState::Unknown && matched_ids.contains(&r.notice.id)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if indices.is_empty() {
+                    return Ok(false);
+                }
+                for idx in indices {
+                    let next = core::mark_applied(mailbox_of(s)).map_err(core_err)?;
+                    s.records.make_mut()[idx].state = WireRecordState::Applied;
+                    s.sequence = next.sequence;
+                }
+                let remaining = unknown_in_flight(s);
+                if remaining == 0 && runner_healthy {
+                    let g = core::reconcile_fence(guard_of(s), true, 0).map_err(core_err)?;
+                    apply_guard(s, g);
+                    Ok(g.fence == Fence::Open)
+                } else {
+                    Ok(false)
+                }
+            })
+            .unwrap_or(false);
+        if reopened {
+            self.lock().idle_since = Some(Instant::now());
+            self.notify_waiters();
+            self.wake.notify_one();
+        }
+        reopened
+    }
+
+    async fn runner_is_healthy(&self) -> bool {
+        if let Some(interactive) = self.interactive() {
+            return match interactive {
+                Interactive::Native(s) => s.is_alive(),
+                Interactive::Tmux(t) => t.is_alive().await,
+            };
+        }
+        let execution = self.lock().state.execution.clone();
+        let mut link_guard = self.runner.lock().await;
+        let Some(link) = link_guard.as_mut() else {
+            return false;
+        };
+        matches!(
+            link.client
+                .call(&runner_req("status", &execution, link.epoch))
+                .await,
+            Ok(st) if st.code == "ok" && !st.exited && !st.overflow
+        )
     }
 
     async fn drive_runner(
@@ -966,7 +1208,12 @@ impl Host {
             let mut inner = self.lock();
             inner.runner_writes = inner.runner_writes.max(resp.writes);
         }
-        let deadline = Instant::now() + self.cfg.io_timeout.max(Duration::from_secs(5)) * 3;
+        let wait = if self.cfg.io_timeout.is_zero() {
+            Duration::from_secs(5)
+        } else {
+            self.cfg.io_timeout
+        };
+        let deadline = Instant::now() + wait * 3;
         loop {
             let mut read = runner_req("read", &self.cfg.execution, link.epoch);
             read.offset = link.offset;
@@ -982,7 +1229,11 @@ impl Host {
             let mut found = false;
             while let Some(pos) = link.partial.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = link.partial.drain(..=pos).collect();
-                let line = line.strip_suffix(b"\n").unwrap_or(&line);
+                let line = line
+                    .strip_suffix(b"\n")
+                    .unwrap_or(&line)
+                    .strip_suffix(b"\r")
+                    .unwrap_or(&line);
                 if applied_line_matches(&self.cfg.adapter, line, &record.notice.id) {
                     found = true;
                 }
@@ -1322,8 +1573,31 @@ impl Host {
         Ok(interrupted)
     }
 
-    pub(crate) fn op_fence(&self, release: bool) -> Result<(), TransportError> {
-        self.commit(|_, s| {
+    pub(crate) async fn op_fence(&self, release: bool) -> Result<(), TransportError> {
+        if release && self.lock().state.fence == Some(WireFence::Unknown) {
+            if self.reconcile_runner_applied(true).await {
+                return Ok(());
+            }
+            // If zero unknown records remain in flight, allow verified
+            // reconciliation of a healthy runner via `core::reconcile_fence`.
+            if unknown_in_flight(&self.snapshot()) == 0 && self.runner_is_healthy().await {
+                let reconciled = self.commit(|_, s| {
+                    if s.fence != Some(WireFence::Unknown) || unknown_in_flight(s) != 0 {
+                        return Ok(false);
+                    }
+                    let g = core::reconcile_fence(guard_of(s), true, 0).map_err(core_err)?;
+                    apply_guard(s, g);
+                    Ok(g.fence == Fence::Open)
+                })?;
+                if reconciled {
+                    self.notify_waiters();
+                    self.wake.notify_one();
+                    return Ok(());
+                }
+            }
+        }
+        let held_notice = self.commit(|_, s| {
+            let prev = s.fence;
             let g = guard_of(s);
             let next = if release {
                 core::release_fence(g)
@@ -1332,11 +1606,33 @@ impl Host {
             }
             .map_err(core_err)?;
             apply_guard(s, next);
-            Ok(())
+            let queued = s
+                .records
+                .iter()
+                .filter(|r| r.state == WireRecordState::Queued)
+                .count();
+            Ok((
+                !release && prev != Some(WireFence::Held),
+                s.epoch,
+                s.sequence,
+                queued,
+            ))
         })?;
-        // A released fence may unblock a parked Tier-1 waiter.
-        self.notify_waiters();
-        self.wake.notify_one();
+        if held_notice.0 {
+            let (_, epoch, seq, queued) = held_notice;
+            self.fire_event(
+                "intervention_needed",
+                &format!("fence:held:{epoch}:seq{seq}"),
+                &format!(
+                    "fence transitioned to held (queued={queued}); queue dispatch paused until release"
+                ),
+            );
+        }
+        if release {
+            // A released fence may unblock a parked Tier-1 waiter or headless queue.
+            self.notify_waiters();
+            self.wake.notify_one();
+        }
         Ok(())
     }
 
@@ -2304,6 +2600,9 @@ impl Host {
         if self.lock().state.frozen || self.is_shutting_down() {
             return;
         }
+        if !self.interactive_active() {
+            let _ = self.reconcile_runner_applied(false).await;
+        }
         // Interactive input classification drives the core input state. When
         // the child reported a fresh authoritative OSC 7501 status (within
         // `OSC_AUTHORITY_TTL`), do NOT let screen-scraping heuristics clobber
@@ -2397,13 +2696,29 @@ impl Host {
                 }
             }
         }
-        // Background descendant work (HS-SUP-001).
+        // Background descendant work (HS-SUP-001). Never inspect descendants of
+        // the host's own PID (in-process nop runner sets runner_pid == self).
         let runner_pid = self.workload_pid();
-        let background = if runner_pid > 1 {
+        let me = i64::from(std::process::id());
+        let background = if runner_pid > 1 && runner_pid != me {
             i64::try_from(util::descendant_pids(runner_pid).await.len()).unwrap_or(0)
         } else {
             0
         };
+        if background == 0 && !self.interactive_active() {
+            let wake_queued = {
+                let inner = self.lock();
+                let s = &inner.state;
+                s.fence == Some(WireFence::Open)
+                    && !s.frozen
+                    && !s.stop_requested
+                    && !s.security_stopped
+                    && s.records.iter().any(|r| r.state == WireRecordState::Queued)
+            };
+            if wake_queued {
+                self.wake.notify_one();
+            }
+        }
         // Timed reminders.
         let now = util::now_ms();
         let (reminders, frozen, feats) = {

@@ -168,6 +168,15 @@ fn request_shapes_defaults_and_subcommands() -> Result<()> {
         .interactive_backend,
         "native"
     );
+    assert_eq!(
+        rpc_request("hold", &argv(&["--execution=demo"]))?.1.op,
+        "hold"
+    );
+    assert_eq!(
+        rpc_request("release", &argv(&["--execution=demo"]))?.1.op,
+        "release"
+    );
+    assert!(rpc_request("hold", &argv(&["--urgent"])).is_err());
     Ok(())
 }
 #[test]
