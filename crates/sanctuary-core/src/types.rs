@@ -1,6 +1,8 @@
 //! Core closed types, hex constants, and refusal codes (`SPEC-010`).
 
 pub const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+/// Saturation ceiling for monotone `u32` counters (`fired_count`).
+pub const MAX_U32: u32 = 0xFFFF_FFFF;
 pub const DEFAULT_MAX_RECORDS: u32 = 32;
 pub const DEFAULT_GRACE_MS: u64 = 500;
 pub const DEFAULT_MAX_NUDGES: u32 = 10;
@@ -17,6 +19,8 @@ pub const WAKE_INTERVENTION_NEEDED: u32 = 0x0020;
 pub const WAKE_ALL_MASK: u32 = 0x003F;
 /// `INTERVENTION_NEEDED | GOAL_STALLED | GOAL_COMPLETED` (excludes `QUIESCENT`).
 pub const DEFAULT_SUPERVISOR_MASK: u32 = 0x002C;
+/// Complement of `WAKE_ALL_MASK`: bits that name no defined wake event.
+pub const WAKE_UNDEFINED_BITS: u32 = 0xFFFF_FFC0;
 
 #[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
