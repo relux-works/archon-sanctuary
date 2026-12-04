@@ -161,6 +161,9 @@ impl ScrollModeFilter {
     pub fn flush(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)
     }
+    pub fn is_at_ground(&self) -> bool {
+        self.scanner.state == 0 && self.pending.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -302,6 +305,9 @@ impl OutputCoalescer {
         self.since = None;
         self.last_flush = Some(now);
         std::mem::take(&mut self.pending)
+    }
+    pub fn is_at_ground(&self) -> bool {
+        self.scanner.state == 0 && !self.in_sync
     }
 }
 
@@ -638,6 +644,16 @@ impl InputReader {
                     let hangup = match classify_poll_revents(revents) {
                         PollAction::Wait => continue,
                         PollAction::InvalidFd => {
+                            // On macOS/XNU, poll(2) returns POLLNVAL for BOTH
+                            // `/dev/tty` (WouldBlock -> must fail closed, never
+                            // spin) and `/dev/null` (immediate EOF `Ok(0)`).
+                            match source.read(&mut buffer) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    let _ = send_chunk(&tx, &signal, Ok(buffer[..n].to_vec()));
+                                }
+                                Err(_) => {}
+                            }
                             let _ = send_chunk(
                                 &tx,
                                 &signal,
@@ -713,11 +729,106 @@ impl Drop for InputReader {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Osc7501Mode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl std::str::FromStr for Osc7501Mode {
+    type Err = ();
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            _ => Err(()),
+        }
+    }
+}
+
+impl Osc7501Mode {
+    pub const fn is_enabled(self, stdout_is_tty: bool) -> bool {
+        match self {
+            Self::Auto => stdout_is_tty,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+/// Deduplicating outbound `OSC 7501` status badge emitter with RAII
+/// `state=clear` cleanup on detach, exit, error, or unwind (`SPEC-012`).
+pub struct Osc7501Emitter {
+    enabled: bool,
+    cleared: bool,
+    last_emitted: Option<String>,
+}
+
+impl Osc7501Emitter {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            cleared: false,
+            last_emitted: None,
+        }
+    }
+
+    pub fn for_stdout(mode: Osc7501Mode) -> Self {
+        Self::new(mode.is_enabled(std::io::stdout().is_terminal()))
+    }
+
+    pub const fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Computes the next deduplicated `OSC 7501` escape sequence for `state`,
+    /// returning `None` when disabled or identical to the last emitted frame.
+    pub fn next_for_state(&mut self, state: &sanctuary_wire::State) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let status = sanctuary_wire::osc7501::map_state_to_osc7501(state);
+        let seq = sanctuary_wire::osc7501::encode(&status)?;
+        if self.last_emitted.as_deref() == Some(seq.as_str()) {
+            return None;
+        }
+        self.last_emitted = Some(seq.clone());
+        Some(seq)
+    }
+
+    pub fn emit_state(&mut self, state: &sanctuary_wire::State) -> Result<()> {
+        if let Some(seq) = self.next_for_state(state) {
+            self.cleared = false;
+            output(seq.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Emits `ESC ] 7501 ; state=clear ESC \` once if enabled (idempotent).
+    pub fn clear_now(&mut self) {
+        if self.enabled && !self.cleared {
+            self.cleared = true;
+            self.last_emitted = None;
+            let _ = output(sanctuary_wire::osc7501::CLEAR_SEQUENCE.as_bytes());
+        }
+    }
+}
+
+impl Drop for Osc7501Emitter {
+    fn drop(&mut self) {
+        self.clear_now();
+    }
+}
+
 pub async fn attach(
     client: &ControlClient,
     execution: &str,
     mode: WireScrollMode,
     chord: &str,
+    osc_mode: Osc7501Mode,
 ) -> Result<()> {
     let mut detach = DetachFilter::new(chord)?;
     let (rows, cols) = size();
@@ -730,6 +841,8 @@ pub async fn attach(
     let mut hup = signal(SignalKind::hangup())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let _raw = RawTerminal::enter(mode == WireScrollMode::Passthrough)?;
+    let mut osc = Osc7501Emitter::for_stdout(osc_mode);
+    osc.emit_state(&response.state)?;
     // Poll a private file handle in a cancellable reader thread. Tokio's
     // current AsyncFd registration requires unsafe, and tokio::io::stdin
     // cannot cancel its blocking read on remote EOF.
@@ -746,8 +859,30 @@ pub async fn attach(
         }
     });
     eprintln!("[haligward-sanctuary] Attached to {execution} (backend=native, detach={chord})");
+    let mut osc_strip = sanctuary_wire::Osc7501StripFilter::new();
     let mut scroll = ScrollModeFilter::new(mode);
     let mut coalescer = OutputCoalescer::default();
+    let mut status_interval = tokio::time::interval(Duration::from_secs(1));
+    status_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Skip the immediate T=0 tick (initial state was just emitted).
+    status_interval.tick().await;
+    let mut status_task: Option<tokio::task::JoinHandle<Option<sanctuary_wire::State>>> = None;
+    let mut last_refresh_spawn: Option<Instant> = None;
+    let mut pending_osc_state: Option<sanctuary_wire::State> = None;
+    const OSC_MIN_REFRESH: Duration = Duration::from_millis(100);
+    let spawn_status_refresh = |client: &ControlClient| {
+        let c = client.clone();
+        tokio::spawn(async move {
+            let req = sanctuary_wire::Request {
+                op: "status".to_owned(),
+                ..Default::default()
+            };
+            match c.request(&req).await {
+                Ok(resp) if resp.code == "ok" => Some(resp.state),
+                _ => None,
+            }
+        })
+    };
     let result: Result<()> = async {
         loop {
             let flush_deadline = coalescer.next_deadline();
@@ -760,12 +895,52 @@ pub async fn attach(
                     None => std::future::pending().await,
                 }
             };
+            let osc_enabled = osc.enabled();
+            let osc_tick = async {
+                if osc_enabled {
+                    status_interval.tick().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let status_done = async {
+                match status_task.as_mut() {
+                    Some(handle) => handle.await.ok().flatten(),
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 frame = frames.recv() => match frame.transpose()?.flatten() {
                     None => break,
                     Some(frame) => match frame.kind.as_str() {
                         "exit" => break,
-                        "output" => output(&coalescer.push(&scroll.filter(&frame.data), Instant::now()))?,
+                        "output" => {
+                            // Sanctuary is the child's terminal: ALWAYS strip child
+                            // OSC 7501 frames in all modes (`auto`, `on`, `off`) so
+                            // non-TTY/off never leak escapes, scrollback replay never
+                            // triggers duplicate capability replies, and child badges
+                            // never overwrite `app=sanctuary`.
+                            let (filtered, stripped) = osc_strip.filter(&frame.data);
+                            if stripped > 0
+                                && osc.enabled()
+                                && status_task.is_none()
+                                && last_refresh_spawn.is_none_or(|t| t.elapsed() >= OSC_MIN_REFRESH)
+                            {
+                                last_refresh_spawn = Some(Instant::now());
+                                status_task = Some(spawn_status_refresh(client));
+                            }
+                            if !filtered.is_empty() {
+                                output(&coalescer.push(&scroll.filter(&filtered), Instant::now()))?;
+                            }
+                            if osc_strip.is_at_ground()
+                                && scroll.is_at_ground()
+                                && coalescer.is_at_ground()
+                                && let Some(st) = pending_osc_state.take()
+                            {
+                                output(&coalescer.flush(Instant::now()))?;
+                                osc.emit_state(&st)?;
+                            }
+                        }
                         _ => return Err(CliError::runtime("invalid_attach_frame")),
                     }
                 },
@@ -785,15 +960,60 @@ pub async fn attach(
                 _ = term.recv() => break,
                 _ = hup.recv() => break,
                 _ = interrupt.recv() => break,
-                deadline = flush_sleep => output(&coalescer.tick(Instant::now().max(deadline)))?,
+                deadline = flush_sleep => {
+                    output(&coalescer.tick(Instant::now().max(deadline)))?;
+                    if osc_strip.is_at_ground()
+                        && scroll.is_at_ground()
+                        && coalescer.is_at_ground()
+                        && let Some(st) = pending_osc_state.take()
+                    {
+                        osc.emit_state(&st)?;
+                    }
+                },
+                () = osc_tick => {
+                    if status_task.is_none() {
+                        last_refresh_spawn = Some(Instant::now());
+                        status_task = Some(spawn_status_refresh(client));
+                    }
+                },
+                refreshed = status_done => {
+                    status_task = None;
+                    if let Some(st) = refreshed {
+                        if osc_strip.is_at_ground()
+                            && scroll.is_at_ground()
+                            && coalescer.is_at_ground()
+                        {
+                            output(&coalescer.flush(Instant::now()))?;
+                            osc.emit_state(&st)?;
+                        } else {
+                            // Defer badge emission until child CSI/OSC/DCS/DEC 2026
+                            // finishes so we never splice OSC 7501 mid-sequence.
+                            pending_osc_state = Some(st);
+                        }
+                    }
+                },
             }
         }
         Ok(())
     }.await;
     reader_task.abort();
-    // Preserve pending output on every exit path, including transport errors.
+    if let Some(handle) = status_task.take() {
+        handle.abort();
+    }
+    // Preserve pending output on every exit path, then always clear OSC 7501
+    // before restoring raw terminal state (`Drop` also guarantees clear).
+    let tail = osc_strip.flush();
+    if !tail.is_empty() {
+        output(&coalescer.push(&scroll.filter(&tail), Instant::now()))?;
+    }
     output(&coalescer.push(&scroll.flush(), Instant::now()))?;
     output(&coalescer.flush(Instant::now()))?;
+    // If child output ended mid-escape/DCS/DEC-2026, cancel the unterminated
+    // sequence with CAN (0x18) so the outer terminal cannot swallow state=clear.
+    if osc.enabled() && (!coalescer.is_at_ground() || !scroll.is_at_ground()) {
+        let _ = output(b"\x18");
+    }
+    osc.clear_now();
     result
 }
 
@@ -1063,5 +1283,60 @@ mod tests {
             start.elapsed()
         );
         Ok(())
+    }
+
+    #[test]
+    fn osc7501_mode_and_emitter_deduplication_work() {
+        assert!(Osc7501Mode::Auto.is_enabled(true));
+        assert!(!Osc7501Mode::Auto.is_enabled(false));
+        assert!(Osc7501Mode::On.is_enabled(false));
+        assert!(Osc7501Mode::On.is_enabled(true));
+        assert!(!Osc7501Mode::Off.is_enabled(true));
+        assert!(!Osc7501Mode::Off.is_enabled(false));
+        assert_eq!("auto".parse::<Osc7501Mode>(), Ok(Osc7501Mode::Auto));
+        assert_eq!("on".parse::<Osc7501Mode>(), Ok(Osc7501Mode::On));
+        assert_eq!("off".parse::<Osc7501Mode>(), Ok(Osc7501Mode::Off));
+        assert!("bogus".parse::<Osc7501Mode>().is_err());
+
+        let mut st = sanctuary_wire::State {
+            execution: "demo-exec".to_owned(),
+            input_state: Some(sanctuary_wire::WireInputState::Busy),
+            ..Default::default()
+        };
+        let mut disabled = Osc7501Emitter::new(false);
+        assert!(disabled.next_for_state(&st).is_none());
+
+        let mut enabled = Osc7501Emitter::new(true);
+        let first = enabled.next_for_state(&st);
+        assert_eq!(
+            first.as_deref(),
+            Some("\x1b]7501;state=working:app=sanctuary:id=demo-exec\x1b\\")
+        );
+        // Consecutive identical state deduplicates to None.
+        assert!(enabled.next_for_state(&st).is_none());
+        // State transition emits new sequence.
+        st.input_state = Some(sanctuary_wire::WireInputState::Idle);
+        let second = enabled.next_for_state(&st);
+        assert_eq!(
+            second.as_deref(),
+            Some("\x1b]7501;state=idle:app=sanctuary:id=demo-exec\x1b\\")
+        );
+        assert!(enabled.next_for_state(&st).is_none());
+        // Avoid writing CLEAR_SEQUENCE to unit-test stdout during Drop.
+        enabled.cleared = true;
+
+        // OutputCoalescer ground tracking: mid-CSI and mid-DEC-2026 are NOT at
+        // ground; once closed, ground returns to true.
+        let mut c = OutputCoalescer::default();
+        let t0 = Instant::now();
+        assert!(c.is_at_ground());
+        let _ = c.push(b"\x1b[38;2;", t0);
+        assert!(!c.is_at_ground(), "incomplete CSI must not report ground");
+        let _ = c.push(b"255m", t0 + Duration::from_millis(1));
+        assert!(c.is_at_ground(), "completed CSI must restore ground");
+        let _ = c.push(b"\x1b[?2026hhello", t0 + Duration::from_millis(2));
+        assert!(!c.is_at_ground(), "active DEC 2026 sync must not report ground");
+        let _ = c.push(b"\x1b[?2026l", t0 + Duration::from_millis(3));
+        assert!(c.is_at_ground(), "ended DEC 2026 sync must restore ground");
     }
 }

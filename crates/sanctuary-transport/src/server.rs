@@ -286,11 +286,13 @@ async fn serve_wait<W: AsyncWrite + Unpin>(
     reader_task.abort();
 }
 
-struct AttachGuard(Arc<Host>);
+struct AttachGuard {
+    host: Arc<Host>,
+}
 
 impl Drop for AttachGuard {
     fn drop(&mut self) {
-        self.0.lock().attach_active = false;
+        self.host.lock().attach_active = false;
     }
 }
 
@@ -338,7 +340,7 @@ async fn serve_attach<W: AsyncWrite + Unpin>(
         send(&mut w, &response("attach_in_use", host.snapshot()), timeout).await;
         return;
     }
-    let _guard = AttachGuard(host.clone());
+    let _guard = AttachGuard { host: host.clone() };
     // Atomically snapshot replay and subscribe BEFORE resizing so the child's
     // SIGWINCH redraw is captured in `output` without any drop or duplication.
     let (replay, mut output) = session.attach_snapshot();
@@ -403,6 +405,7 @@ async fn serve_attach<W: AsyncWrite + Unpin>(
                 let Ok(f) = ipc::decode::<AttachFrame>(&raw) else { break };
                 match f.kind.as_str() {
                     "input" => {
+                        host.on_attach_input();
                         if session.write_input(&f.data).is_err() {
                             break;
                         }
@@ -542,24 +545,134 @@ async fn ticker(host: Arc<Host>) {
     }
 }
 
+fn drain_osc_reports(host: &Host, session: &crate::pty::NativeSession, expected_gen: u64) {
+    let reports: Vec<_> = session
+        .drain_osc_events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            sanctuary_wire::Osc7501Event::Report(r) => Some(r),
+            sanctuary_wire::Osc7501Event::Query => None,
+        })
+        .collect();
+    if !reports.is_empty() {
+        host.apply_osc7501_batch(reports, session.is_alive(), expected_gen);
+    }
+}
+
+async fn watch_osc7501(host: Arc<Host>) {
+    let mut shutdown = host.shutdown_rx();
+    let mut gen_rx = host.interactive_gen();
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        let current_gen = *gen_rx.borrow_and_update();
+        let native = match host.interactive() {
+            Some(Interactive::Native(s)) => Some(s),
+            _ => None,
+        };
+        let Some(session) = native else {
+            tokio::select! {
+                res = gen_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                () = crate::util::until_true(&mut shutdown) => break,
+            }
+            continue;
+        };
+        let notify = session.osc_notify();
+        let mut reader_done = session.reader_done();
+        let mut exited = session.exited();
+        loop {
+            drain_osc_reports(&host, &session, current_gen);
+            if *reader_done.borrow() || *gen_rx.borrow() != current_gen {
+                break;
+            }
+            tokio::select! {
+                () = notify.notified() => {}
+                () = crate::util::until_true(&mut reader_done) => break,
+                res = gen_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                () = crate::util::until_true(&mut exited) => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        crate::util::until_true(&mut reader_done),
+                    )
+                    .await;
+                    break;
+                }
+                () = crate::util::until_true(&mut shutdown) => return,
+            }
+        }
+        // Drain any final OSC 7501 reports parsed before reader EOF, then wait
+        // on the dedicated session-generation watch (never competing for
+        // `host.wake`).
+        drain_osc_reports(&host, &session, current_gen);
+        if *gen_rx.borrow() != current_gen {
+            continue;
+        }
+        tokio::select! {
+            res = gen_rx.changed() => {
+                if res.is_err() {
+                    break;
+                }
+            }
+            () = tokio::time::sleep(Duration::from_millis(250)) => {}
+            () = crate::util::until_true(&mut shutdown) => break,
+        }
+    }
+}
+
 async fn watch_workload(host: Arc<Host>) {
     let mut shutdown = host.shutdown_rx();
     let runner = host.runner_exited();
     let native = match host.interactive() {
-        Some(Interactive::Native(s)) => Some(s.exited()),
+        Some(Interactive::Native(s)) => {
+            let gen_rx = host.interactive_gen();
+            let expected_gen = *gen_rx.borrow();
+            Some((s, expected_gen))
+        }
         _ => None,
     };
-    let wait_true = |rx: Option<tokio::sync::watch::Receiver<bool>>| async move {
-        match rx {
+    let wait_runner = async {
+        match runner {
             Some(mut rx) => {
                 let _ = rx.wait_for(|e| *e).await;
             }
             None => std::future::pending::<()>().await,
         }
     };
+    let wait_native = async {
+        match &native {
+            Some((s, _)) => {
+                let mut exited = s.exited();
+                let _ = exited.wait_for(|e| *e).await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
     tokio::select! {
-        () = wait_true(runner) => host.trigger_shutdown(),
-        () = wait_true(native) => host.trigger_shutdown(),
+        () = wait_runner => host.trigger_shutdown(),
+        () = wait_native => {
+            if let Some((session, expected_gen)) = native {
+                let mut reader_done = session.reader_done();
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    crate::util::until_true(&mut reader_done),
+                )
+                .await;
+                drain_osc_reports(&host, &session, expected_gen);
+            }
+            host.clear_transient_program_status();
+            host.trigger_shutdown();
+        }
         () = crate::util::until_true(&mut shutdown) => {}
     }
 }
@@ -687,6 +800,7 @@ pub(crate) async fn run(cfg: HostConfig) -> Result<(), TransportError> {
     let tasks = [
         tokio::spawn(dispatcher(host.clone())),
         tokio::spawn(ticker(host.clone())),
+        tokio::spawn(watch_osc7501(host.clone())),
         tokio::spawn(watch_workload(host.clone())),
         tokio::spawn(watch_signals(host.clone())),
     ];

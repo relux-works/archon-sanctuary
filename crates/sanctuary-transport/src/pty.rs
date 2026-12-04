@@ -9,6 +9,7 @@ use nix::{
     sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
+use sanctuary_wire::{Osc7501Event, Osc7501StreamParser, osc7501};
 use std::{
     collections::{BTreeSet, VecDeque},
     io::{Read, Write},
@@ -21,10 +22,12 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 pub(crate) const MIN_SCROLLBACK_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
+/// Bounded per-session inbound OSC 7501 event queue (drop oldest under flood).
+const MAX_OSC_EVENTS: usize = 32;
 /// Upper bounds on client-supplied PTY dimensions so an untrusted attach frame
 /// (e.g. `65535x65535`) cannot trigger unbounded VT `Screen` allocation.
 pub(crate) const MAX_PTY_ROWS: u16 = 500;
@@ -120,15 +123,24 @@ impl SignalTargets {
     }
 }
 
+enum PtyInput {
+    Bytes(Vec<u8>),
+    QueryReply,
+}
+
 pub(crate) struct NativeSession {
     pid: i64,
     alive: AtomicBool,
-    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    query_reply_pending: Arc<AtomicBool>,
+    input: Mutex<Option<mpsc::Sender<PtyInput>>>,
     resize_fd: OwnedFd,
     scrollback: Mutex<Ring>,
     screen: Mutex<Screen>,
     output: broadcast::Sender<Vec<u8>>,
     exited_tx: watch::Sender<bool>,
+    reader_done_tx: watch::Sender<bool>,
+    osc_events: Mutex<VecDeque<Osc7501Event>>,
+    osc_notify: Arc<Notify>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -173,10 +185,13 @@ impl NativeSession {
         let resize_fd = OwnedFd::from(master);
         let (output, _) = broadcast::channel(1024);
         let (exited_tx, _) = watch::channel(false);
-        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (reader_done_tx, _) = watch::channel(false);
+        let (input_tx, input_rx) = mpsc::channel::<PtyInput>();
+        let query_reply_pending = Arc::new(AtomicBool::new(false));
         let session = Arc::new(Self {
             pid,
             alive: AtomicBool::new(true),
+            query_reply_pending: query_reply_pending.clone(),
             input: Mutex::new(Some(input_tx)),
             resize_fd,
             scrollback: Mutex::new(Ring {
@@ -186,13 +201,24 @@ impl NativeSession {
             screen: Mutex::new(Screen::new(rows, cols)),
             output,
             exited_tx,
+            reader_done_tx,
+            osc_events: Mutex::new(VecDeque::new()),
+            osc_notify: Arc::new(Notify::new()),
         });
         let reader_session = Arc::downgrade(&session);
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
+            let mut osc_parser = Osc7501StreamParser::new();
+            let mut parsed = Vec::new();
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        if let Some(session) = reader_session.upgrade() {
+                            let _ = session.reader_done_tx.send_replace(true);
+                            session.osc_notify.notify_one();
+                        }
+                        break;
+                    }
                     Ok(n) => {
                         let Some(session) = reader_session.upgrade() else {
                             break;
@@ -202,15 +228,53 @@ impl NativeSession {
                         {
                             let mut sb = lock(&session.scrollback);
                             sb.push(&chunk);
-                            let _ = session.output.send(chunk);
+                            let _ = session.output.send(chunk.clone());
+                        }
+                        osc_parser.feed(&chunk, &mut parsed);
+                        if !parsed.is_empty() {
+                            let mut reply_query = false;
+                            let mut had_report = false;
+                            {
+                                let mut q = lock(&session.osc_events);
+                                for ev in parsed.drain(..) {
+                                    if matches!(ev, Osc7501Event::Query) {
+                                        reply_query = true;
+                                        continue;
+                                    }
+                                    if q.len() >= MAX_OSC_EVENTS {
+                                        q.pop_front();
+                                    }
+                                    q.push_back(ev);
+                                    had_report = true;
+                                }
+                            }
+                            if reply_query {
+                                session.enqueue_query_reply();
+                            }
+                            if had_report {
+                                session.osc_notify.notify_one();
+                            }
                         }
                     }
                 }
             }
         });
         std::thread::spawn(move || {
-            while let Ok(data) = input_rx.recv() {
-                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+            while let Ok(item) = input_rx.recv() {
+                let res = match item {
+                    PtyInput::Bytes(data) => {
+                        writer.write_all(&data).and_then(|()| writer.flush())
+                    }
+                    PtyInput::QueryReply => {
+                        let r = writer
+                            .write_all(osc7501::CAPABILITY_REPLY.as_bytes())
+                            .and_then(|()| writer.flush());
+                        query_reply_pending.store(false, Ordering::Release);
+                        r
+                    }
+                };
+                if res.is_err() {
+                    query_reply_pending.store(false, Ordering::Release);
                     break;
                 }
             }
@@ -243,6 +307,36 @@ impl NativeSession {
         self.exited_tx.subscribe()
     }
 
+    pub(crate) fn reader_done(&self) -> watch::Receiver<bool> {
+        self.reader_done_tx.subscribe()
+    }
+
+    pub(crate) fn osc_notify(&self) -> Arc<Notify> {
+        self.osc_notify.clone()
+    }
+
+    pub(crate) fn drain_osc_events(&self) -> Vec<Osc7501Event> {
+        let mut q = lock(&self.osc_events);
+        q.drain(..).collect()
+    }
+
+    /// Bounded single-slot capability query reply admission: at most ONE
+    /// `QueryReply` can be in flight at any time so a child flooding
+    /// `ESC ] 7501 ; ? ESC \` without reading stdin can never grow memory
+    /// unboundedly.
+    fn enqueue_query_reply(&self) {
+        if self.query_reply_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sent = match lock(&self.input).as_ref() {
+            Some(tx) if self.is_alive() => tx.send(PtyInput::QueryReply).is_ok(),
+            _ => false,
+        };
+        if !sent {
+            self.query_reply_pending.store(false, Ordering::Release);
+        }
+    }
+
     /// Atomically captures scrollback replay and subscribes to subsequent live
     /// output so post-attach resize redraws are neither dropped nor duplicated.
     pub(crate) fn attach_snapshot(&self) -> (Vec<u8>, broadcast::Receiver<Vec<u8>>) {
@@ -264,7 +358,7 @@ impl NativeSession {
         }
         match lock(&self.input).as_ref() {
             Some(tx) if self.is_alive() => tx
-                .send(data.to_vec())
+                .send(PtyInput::Bytes(data.to_vec()))
                 .map_err(|_| coded("native_session_closed")),
             _ => Err(coded("native_session_closed")),
         }

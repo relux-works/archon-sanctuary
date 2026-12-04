@@ -880,9 +880,14 @@ async fn freeze(command: &str, args: &[String]) -> Result<u8> {
 async fn attach(args: &[String]) -> Result<u8> {
     let f = parse(
         args,
-        &format!("{REMOTE} interactive-backend scroll-mode detach-key"),
+        &format!("{REMOTE} interactive-backend scroll-mode detach-key osc7501"),
         "",
     )?;
+    let osc_mode = f
+        .optional("osc7501")
+        .map(|v| enum_flag::<terminal::Osc7501Mode>(&v, "invalid_osc7501_mode"))
+        .transpose()?
+        .unwrap_or_default();
     let client = client(&f, timeout(&f, "5s", false)?)?;
     let s = status(&client).await?.state;
     if s.access_mode == Some(WireAccessMode::Locked)
@@ -905,7 +910,7 @@ async fn attach(args: &[String]) -> Result<u8> {
         let session = if s.tmux_session.is_empty() {
             format!("curator-{}", s.execution)
         } else {
-            s.tmux_session
+            s.tmux_session.clone()
         };
         transport::run_tmux_attach(&session)?;
     } else {
@@ -923,7 +928,7 @@ async fn attach(args: &[String]) -> Result<u8> {
                 s.interactive_detach_key
             }
         });
-        terminal::attach(&client, &s.execution, scroll, &key).await?;
+        terminal::attach(&client, &s.execution, scroll, &key, osc_mode).await?;
     }
     Ok(0)
 }

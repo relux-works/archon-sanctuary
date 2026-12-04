@@ -133,6 +133,8 @@ pub struct State {
     pub pre_freeze_fence: Option<WireFence>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub wait_subscribers: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<crate::osc7501::ProgramStatus>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -60,6 +60,17 @@ const HOOK_TRANSIENT: [&str; 7] = [
 const NUDGE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LOG_CAP: usize = 64 * 1024;
+/// Maximum lifetime of child OSC 7501 `input_state` authority without a
+/// refresh; after expiry, screen-scraping heuristics resume automatically so
+/// a crashed child or untrusted terminal output cannot stall delivery forever.
+const OSC_AUTHORITY_TTL: Duration = Duration::from_secs(300);
+/// Minimum interval between child OSC 7501-triggered `intervention_needed`
+/// WakeHooks (defeats A/B alternation floods).
+const OSC_HOOK_MIN_INTERVAL: Duration = Duration::from_secs(5);
+/// Token-bucket refill period for child OSC 7501 `input_state` commits
+/// (allows bursts up to 4 immediate commits while capping rapid oscillation).
+const OSC_COMMIT_REFILL_MS: u128 = 250;
+const OSC_COMMIT_BURST: u8 = 4;
 pub(crate) const DEFAULT_SUPERVISOR_EVENTS: [&str; 3] =
     ["intervention_needed", "goal_stalled", "goal_completed"];
 
@@ -122,6 +133,15 @@ pub(crate) struct Inner {
     check_running: bool,
     check_result: Option<(GoalTag, bool, String)>,
     pub attach_active: bool,
+    program_status: Option<sanctuary_wire::ProgramStatus>,
+    program_status_from_child: bool,
+    program_status_at: Option<Instant>,
+    program_status_seq: u64,
+    osc_input_dirty: Option<InputState>,
+    osc_commit_tokens: u8,
+    osc_commit_refill: Option<Instant>,
+    osc_blocked_episode: u64,
+    osc_last_hook_at: Option<Instant>,
     output_log: Vec<u8>,
     output_base: i64,
 }
@@ -135,6 +155,7 @@ pub(crate) struct Host {
     runner_server: Mutex<Option<RunnerServer>>,
     runner_exited: Mutex<Option<watch::Receiver<bool>>>,
     interactive: Mutex<Option<Interactive>>,
+    interactive_gen_tx: watch::Sender<u64>,
     pub wake: Notify,
     shutdown_tx: watch::Sender<bool>,
     unstuck: Mutex<Engine>,
@@ -418,6 +439,7 @@ impl Host {
         let mut s = inner.state.clone();
         s.wait_subscribers = i64::try_from(inner.waiters.len()).unwrap_or(i64::MAX);
         s.background_work = inner.background;
+        s.program_status = inner.program_status.clone();
         s
     }
 
@@ -442,6 +464,15 @@ impl Host {
         lock(&self.interactive).clone()
     }
 
+    pub(crate) fn interactive_gen(&self) -> watch::Receiver<u64> {
+        self.interactive_gen_tx.subscribe()
+    }
+
+    fn bump_interactive_gen(&self) {
+        self.interactive_gen_tx
+            .send_modify(|g| *g = g.wrapping_add(1));
+    }
+
     fn interactive_active(&self) -> bool {
         lock(&self.interactive).is_some()
     }
@@ -462,6 +493,7 @@ impl Host {
         if next != inner.state {
             next.wait_subscribers = 0;
             next.background_work = 0;
+            next.program_status = None;
             let store = lock(&self.store);
             let Some(store) = store.as_ref() else {
                 return Err(coded("host_unavailable"));
@@ -575,17 +607,20 @@ impl Host {
         state.background_work = 0;
         let unstuck = Engine::new(cfg.unstuck_config.as_deref());
         let (shutdown_tx, _) = watch::channel(false);
+        let (interactive_gen_tx, _) = watch::channel(0u64);
         Ok(Arc::new_cyclic(|self_ref| Self {
             self_ref: self_ref.clone(),
             store: Mutex::new(Some(store)),
             inner: Mutex::new(Inner {
                 state,
+                osc_commit_tokens: OSC_COMMIT_BURST,
                 ..Inner::default()
             }),
             runner: tokio::sync::Mutex::new(None),
             runner_server: Mutex::new(None),
             runner_exited: Mutex::new(None),
             interactive: Mutex::new(None),
+            interactive_gen_tx,
             wake: Notify::new(),
             shutdown_tx,
             unstuck: Mutex::new(unstuck),
@@ -778,6 +813,7 @@ impl Host {
             }
         };
         *lock(&self.interactive) = Some(interactive);
+        self.bump_interactive_gen();
         Ok(())
     }
 
@@ -1193,12 +1229,27 @@ impl Host {
             }
         }
         let ids: HashSet<String> = items.into_iter().map(|i| i.id).collect();
-        self.commit(|_, s| {
+        self.commit(|inner, s| {
             s.pending_interactive
                 .make_mut()
                 .retain(|i| !ids.contains(&i.id));
             let g = core::set_input_state(guard_of(s), InputState::Busy).map_err(core_err)?;
             apply_guard(s, g);
+            // Host-submitted prompt supersedes any stale child idle/done/error
+            // authority so a subsequent tick cannot revert Busy back to Idle.
+            if inner.program_status.as_ref().is_some_and(|p| {
+                matches!(
+                    p.state,
+                    sanctuary_wire::Osc7501State::Idle
+                        | sanctuary_wire::Osc7501State::Done
+                        | sanctuary_wire::Osc7501State::Error
+                )
+            }) {
+                inner.program_status_from_child = false;
+                inner.program_status_at = None;
+                inner.osc_input_dirty = None;
+                inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+            }
             Ok(())
         })?;
         Ok(true)
@@ -1469,6 +1520,15 @@ impl Host {
             session.stop(Duration::from_secs(2)).await?;
         }
         *lock(&self.interactive) = None;
+        self.bump_interactive_gen();
+        {
+            let mut inner = self.lock();
+            inner.program_status = None;
+            inner.program_status_from_child = false;
+            inner.program_status_at = None;
+            inner.osc_input_dirty = None;
+            inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+        }
         let execution = self.cfg.execution.clone();
         let new_epoch = self.commit(|_, s| {
             s.epoch = s.epoch.checked_add(1).ok_or_else(|| coded("sequence_exhausted"))?;
@@ -2029,6 +2089,213 @@ impl Host {
         self.enqueue_record(notice).map(|_| ())
     }
 
+    /// Atomically applies a drained batch of inbound `OSC 7501` status reports
+    /// emitted by a native PTY child (`HS-OSC7501-008`):
+    /// - Rejects reports from obsolete interactive generations or after shutdown.
+    /// - Supports subtree clearing (`clear:id=team` clears `team/task`).
+    /// - Commits `program_status` and core `input_state` (using
+    ///   `reconcile_input_state` for `Unknown -> Idle`, never overriding
+    ///   `SecurityStop`) under ONE atomic `commit()` with token-bucket fsync
+    ///   throttling on rapid oscillation.
+    /// - Fires `intervention_needed` WakeHooks strictly on non-`Blocked` ->
+    ///   `Blocked` transitions, with monotonic episode keys (so a second
+    ///   `blocked -> working -> blocked` episode fires cleanly), minimum 5s
+    ///   interval flood protection, `security_stopped` gating, and quoted
+    ///   untrusted child text.
+    pub(crate) fn apply_osc7501_batch(
+        &self,
+        reports: Vec<sanctuary_wire::ProgramStatus>,
+        alive: bool,
+        expected_gen: u64,
+    ) {
+        use sanctuary_wire::{Osc7501State, osc7501};
+        if reports.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let now_rfc3339 = util::now_rfc3339();
+        let outcome = self.commit(|inner, s| {
+            if self.is_shutting_down() || *self.interactive_gen_tx.borrow() != expected_gen {
+                return Ok((false, None));
+            }
+            let mut was_blocked = inner
+                .program_status
+                .as_ref()
+                .is_some_and(|p| p.state == Osc7501State::Blocked);
+            let mut blocked_edge: Option<(u64, sanctuary_wire::ProgramStatus)> = None;
+            let mut target_input: Option<InputState> = None;
+            let mut wake_needed = false;
+
+            for mut report in reports {
+                report.updated_at = now_rfc3339.clone();
+                match report.state {
+                    Osc7501State::Clear => {
+                        let matches_id = inner
+                            .program_status
+                            .as_ref()
+                            .is_some_and(|cur| osc7501::id_matches_clear(&cur.id, &report.id));
+                        if matches_id {
+                            inner.program_status = None;
+                            inner.program_status_from_child = false;
+                            inner.program_status_at = None;
+                            inner.osc_input_dirty = None;
+                            inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+                            was_blocked = false;
+                            target_input = None;
+                        }
+                    }
+                    Osc7501State::Working => {
+                        inner.program_status = Some(report);
+                        inner.program_status_from_child = true;
+                        inner.program_status_at = Some(now);
+                        inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+                        target_input = Some(InputState::Busy);
+                        was_blocked = false;
+                    }
+                    Osc7501State::Idle | Osc7501State::Done | Osc7501State::Error => {
+                        inner.program_status = Some(report);
+                        inner.program_status_from_child = true;
+                        inner.program_status_at = Some(now);
+                        inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+                        target_input = Some(InputState::Idle);
+                        wake_needed = true;
+                        was_blocked = false;
+                    }
+                    Osc7501State::Blocked => {
+                        if !was_blocked {
+                            inner.osc_blocked_episode = inner.osc_blocked_episode.wrapping_add(1);
+                            blocked_edge = Some((inner.osc_blocked_episode, report.clone()));
+                        }
+                        inner.program_status = Some(report);
+                        inner.program_status_from_child = true;
+                        inner.program_status_at = Some(now);
+                        inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+                        target_input = Some(InputState::Busy);
+                        was_blocked = true;
+                    }
+                }
+            }
+
+            if let Some(target) = target_input {
+                let g = guard_of(s);
+                if g.input_state != InputState::SecurityStop {
+                    let next_guard = if g.input_state == InputState::Unknown
+                        && target == InputState::Idle
+                    {
+                        core::reconcile_input_state(g, alive, 0)
+                    } else {
+                        core::set_input_state(g, target)
+                    };
+                    if let Ok(next_guard) = next_guard {
+                        if next_guard.input_state != g.input_state {
+                            // Refill token bucket (burst 4, 1 per 250ms).
+                            if let Some(last) = inner.osc_commit_refill {
+                                let gained = u8::try_from(
+                                    now.saturating_duration_since(last).as_millis()
+                                        / OSC_COMMIT_REFILL_MS,
+                                )
+                                .unwrap_or(OSC_COMMIT_BURST);
+                                if gained > 0 {
+                                    inner.osc_commit_tokens = inner
+                                        .osc_commit_tokens
+                                        .saturating_add(gained)
+                                        .min(OSC_COMMIT_BURST);
+                                    inner.osc_commit_refill = Some(now);
+                                }
+                            } else {
+                                inner.osc_commit_refill = Some(now);
+                            }
+                            if inner.osc_commit_tokens > 0 {
+                                inner.osc_commit_tokens -= 1;
+                                inner.osc_input_dirty = None;
+                                apply_guard(s, next_guard);
+                            } else {
+                                inner.osc_input_dirty = Some(target);
+                                wake_needed = false;
+                            }
+                        } else {
+                            inner.osc_input_dirty = None;
+                        }
+                    }
+                }
+            }
+
+            let hook_fire = if let Some((episode, report)) = blocked_edge
+                && !s.security_stopped
+                && !s.frozen
+                && inner
+                    .osc_last_hook_at
+                    .is_none_or(|t| now.saturating_duration_since(t) >= OSC_HOOK_MIN_INTERVAL)
+            {
+                inner.osc_last_hook_at = Some(now);
+                let kind_str = report.kind.map_or("question", |k| k.as_str());
+                let key = format!(
+                    "osc7501:blocked:ep{episode}:{kind_str}:{}:{}",
+                    report.app, report.id
+                );
+                let mut detail = format!("osc7501 blocked (kind={kind_str}");
+                if !report.app.is_empty() {
+                    detail.push_str(&format!(", app={}", report.app));
+                }
+                detail.push(')');
+                let summary = if !report.msg.is_empty() {
+                    &report.msg
+                } else {
+                    &report.title
+                };
+                if !summary.is_empty() {
+                    let clipped: String = summary.chars().take(200).collect();
+                    detail.push_str(&format!(" untrusted_child_text={clipped:?}"));
+                }
+                Some((key, detail))
+            } else {
+                None
+            };
+
+            Ok((wake_needed, hook_fire))
+        });
+
+        if let Ok((wake_needed, hook_fire)) = outcome {
+            if wake_needed {
+                self.wake.notify_one();
+            }
+            if let Some((key, detail)) = hook_fire {
+                self.fire_event("intervention_needed", &key, &detail);
+            }
+        }
+    }
+
+    /// Clears transient `working`/`blocked` program status on child exit while
+    /// preserving terminal `done`/`error`/`idle` states (`HS-OSC7501-008`).
+    pub(crate) fn clear_transient_program_status(&self) {
+        let mut inner = self.lock();
+        if inner
+            .program_status
+            .as_ref()
+            .is_some_and(|p| p.state.is_transient())
+        {
+            inner.program_status = None;
+            inner.program_status_from_child = false;
+            inner.program_status_at = None;
+            inner.osc_input_dirty = None;
+            inner.program_status_seq = inner.program_status_seq.wrapping_add(1);
+        }
+    }
+
+    /// Clears synthetic unstuck-originated blocked status once the user sends
+    /// interactive input.
+    pub(crate) fn on_attach_input(&self) {
+        let mut inner = self.lock();
+        if !inner.program_status_from_child
+            && inner
+                .program_status
+                .as_ref()
+                .is_some_and(|p| p.state == sanctuary_wire::Osc7501State::Blocked)
+        {
+            inner.program_status = None;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Supervision ticker
     // -----------------------------------------------------------------------
@@ -2037,29 +2304,97 @@ impl Host {
         if self.lock().state.frozen || self.is_shutting_down() {
             return;
         }
-        // Interactive input classification drives the core input state.
+        // Interactive input classification drives the core input state. When
+        // the child reported a fresh authoritative OSC 7501 status (within
+        // `OSC_AUTHORITY_TTL`), do NOT let screen-scraping heuristics clobber
+        // `input_state` (`HS-OSC7501-008`). Revalidate `program_status_seq`
+        // under lock so an in-flight report is never overwritten by a stale
+        // screen capture.
         if let Some(interactive) = self.interactive() {
-            let screen = self.capture(&interactive).await;
-            let (ready, reason) = unstuck::is_input_ready(&screen);
             let alive = match &interactive {
                 Interactive::Native(s) => s.is_alive(),
                 Interactive::Tmux(_) => true,
             };
-            let _ = self.commit(|_, s| {
-                let g = guard_of(s);
-                let target = if ready { InputState::Idle } else { InputState::Busy };
-                let next = if g.input_state == InputState::Unknown && ready {
-                    core::reconcile_input_state(g, alive, 0)
-                } else {
-                    core::set_input_state(g, target)
-                };
-                if let Ok(next) = next {
-                    apply_guard(s, next);
+            let (seq_before, authority_active, dirty_input) = {
+                let mut inner = self.lock();
+                let fresh = inner.program_status_from_child
+                    && inner
+                        .program_status_at
+                        .is_some_and(|t| t.elapsed() < OSC_AUTHORITY_TTL);
+                if inner.program_status_from_child && !fresh {
+                    inner.program_status_from_child = false;
+                    inner.program_status_at = None;
+                    inner.osc_input_dirty = None;
                 }
-                Ok(())
-            });
-            if features(&self.snapshot()).auto_unstuck {
-                self.run_unstuck(&interactive, &screen, reason).await;
+                (inner.program_status_seq, fresh, inner.osc_input_dirty)
+            };
+            if authority_active {
+                // Only flush a deferred rate-limited OSC input transition;
+                // never re-assert stale state or fsync on steady ticks.
+                if let Some(target) = dirty_input {
+                    let _ = self.commit(|inner, s| {
+                        if inner.program_status_seq != seq_before
+                            || !inner.program_status_from_child
+                        {
+                            return Ok(());
+                        }
+                        inner.osc_input_dirty = None;
+                        let g = guard_of(s);
+                        if g.input_state == InputState::SecurityStop {
+                            return Ok(());
+                        }
+                        let next = if g.input_state == InputState::Unknown
+                            && target == InputState::Idle
+                        {
+                            core::reconcile_input_state(g, alive, 0)
+                        } else {
+                            core::set_input_state(g, target)
+                        };
+                        if let Ok(next) = next {
+                            apply_guard(s, next);
+                        }
+                        Ok(())
+                    });
+                }
+            } else {
+                let screen = self.capture(&interactive).await;
+                let (ready, reason) = unstuck::is_input_ready(&screen);
+                let run_heuristics = self
+                    .commit(|inner, s| {
+                        // A newer child OSC 7501 report arrived while we were
+                        // capturing the screen — do not clobber it!
+                        if inner.program_status_seq != seq_before
+                            || inner.program_status_from_child
+                        {
+                            return Ok(false);
+                        }
+                        let g = guard_of(s);
+                        let target = if ready { InputState::Idle } else { InputState::Busy };
+                        let next = if g.input_state == InputState::Unknown && ready {
+                            core::reconcile_input_state(g, alive, 0)
+                        } else {
+                            core::set_input_state(g, target)
+                        };
+                        if let Ok(next) = next {
+                            apply_guard(s, next);
+                        }
+                        // Clear synthetic unstuck blocked status once the
+                        // screen recovers to ready.
+                        if ready
+                            && !inner.program_status_from_child
+                            && inner
+                                .program_status
+                                .as_ref()
+                                .is_some_and(|p| p.state == sanctuary_wire::Osc7501State::Blocked)
+                        {
+                            inner.program_status = None;
+                        }
+                        Ok(true)
+                    })
+                    .unwrap_or(false);
+                if run_heuristics && features(&self.snapshot()).auto_unstuck {
+                    self.run_unstuck(&interactive, &screen, reason).await;
+                }
             }
         }
         // Background descendant work (HS-SUP-001).
@@ -2242,6 +2577,15 @@ impl Host {
         let harness = self.harness();
         let found = lock(&self.unstuck).evaluate(&harness, &text, only_modal, true, Instant::now());
         let Some(m) = found else {
+            let mut inner = self.lock();
+            if !inner.program_status_from_child
+                && inner
+                    .program_status
+                    .as_ref()
+                    .is_some_and(|p| p.state == sanctuary_wire::Osc7501State::Blocked)
+            {
+                inner.program_status = None;
+            }
             return;
         };
         match m.action.as_str() {
@@ -2285,6 +2629,22 @@ impl Host {
             let mut detail = format!("rule {} needs intervention", m.rule_id);
             if !m.suggested_action.is_empty() {
                 detail.push_str(&format!(" (suggested: {})", m.suggested_action));
+            }
+            {
+                let mut inner = self.lock();
+                if !inner.program_status_from_child {
+                    inner.program_status = Some(sanctuary_wire::ProgramStatus {
+                        state: sanctuary_wire::Osc7501State::Blocked,
+                        kind: Some(sanctuary_wire::Osc7501Kind::Question),
+                        app: "sanctuary".to_owned(),
+                        msg: sanctuary_wire::osc7501::sanitize_text(
+                            &detail,
+                            sanctuary_wire::osc7501::MAX_MSG_BYTES,
+                        ),
+                        updated_at: util::now_rfc3339(),
+                        ..sanctuary_wire::ProgramStatus::default()
+                    });
+                }
             }
             self.fire_event("intervention_needed", &key, &detail);
         }
@@ -2494,5 +2854,168 @@ mod tests {
         let mut advanced = goal.clone();
         advanced.current_index = 1;
         assert!(!tag.matches(&advanced));
+    }
+
+    // Claim: `apply_osc7501_batch` reconciles `Unknown -> Idle`, supports
+    // subtree `clear:id=team` on `team/task`, rejects obsolete session
+    // generations, never writes `program_status` to `state.json`, respects
+    // `SecurityStop`, rate-limits A/B blocked floods, and increments
+    // `osc_blocked_episode` on a second `blocked -> working -> blocked` cycle.
+    #[test]
+    fn osc7501_batch_invariants_reconcile_subtree_security_and_episodes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sanctuary_wire::{Osc7501Kind, Osc7501State, ProgramStatus};
+
+        let dir = tempfile::tempdir()?;
+        let cfg = HostConfig::for_session(dir.path(), "osc-unit")?;
+        let state_dir = cfg.state_dir.clone();
+        if let Some(parent) = state_dir.parent() {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let store = SessionStore::open(&state_dir)?;
+        let host = Host::new(cfg, store, None)?;
+        let session_gen = *host.interactive_gen().borrow();
+
+        // 1. Reconciles `Unknown -> Idle` when child reports `idle` directly.
+        assert_eq!(host.snapshot().input_state, Some(WireInputState::Unknown));
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Idle,
+                app: "claude".to_owned(),
+                id: "team/task".to_owned(),
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen,
+        );
+        let snap = host.snapshot();
+        assert_eq!(snap.input_state, Some(WireInputState::Idle));
+        assert_eq!(
+            snap.program_status.as_ref().map(|p| p.id.as_str()),
+            Some("team/task")
+        );
+        let disk_json = std::fs::read_to_string(state_dir.join("state.json"))?;
+        assert!(
+            !disk_json.contains("program_status"),
+            "state.json must never persist runtime program_status: {disk_json}"
+        );
+
+        // 2. Obsolete generation report is ignored.
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Error,
+                app: "stale".to_owned(),
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen.wrapping_add(1),
+        );
+        assert_eq!(
+            host.snapshot().program_status.as_ref().map(|p| p.state),
+            Some(Osc7501State::Idle)
+        );
+
+        // 3. Subtree clear: non-matching id keeps status; parent prefix clears it.
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Clear,
+                id: "other".to_owned(),
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen,
+        );
+        assert!(host.snapshot().program_status.is_some());
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Clear,
+                id: "team".to_owned(),
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen,
+        );
+        assert!(host.snapshot().program_status.is_none());
+
+        // 4. Blocked episode tracking: repeated blocked stays ep1;
+        //    working -> blocked advances to ep2.
+        host.apply_osc7501_batch(
+            vec![
+                ProgramStatus {
+                    state: Osc7501State::Blocked,
+                    kind: Some(Osc7501Kind::Permission),
+                    msg: "A".to_owned(),
+                    ..ProgramStatus::default()
+                },
+                ProgramStatus {
+                    state: Osc7501State::Blocked,
+                    kind: Some(Osc7501Kind::Permission),
+                    msg: "B".to_owned(),
+                    ..ProgramStatus::default()
+                },
+            ],
+            true,
+            session_gen,
+        );
+        assert_eq!(host.lock().osc_blocked_episode, 1);
+        assert!(host.lock().osc_last_hook_at.is_some());
+
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Working,
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen,
+        );
+        // Simulate cooldown elapsed before second blocked episode.
+        host.lock().osc_last_hook_at = Instant::now().checked_sub(Duration::from_secs(10));
+        host.apply_osc7501_batch(
+            vec![ProgramStatus {
+                state: Osc7501State::Blocked,
+                kind: Some(Osc7501Kind::Permission),
+                msg: "A".to_owned(),
+                ..ProgramStatus::default()
+            }],
+            true,
+            session_gen,
+        );
+        assert_eq!(host.lock().osc_blocked_episode, 2);
+
+        // 5. SecurityStop latch is never overridden by child OSC 7501.
+        host.commit(|_, s| {
+            let g = core::trigger_security_stop(guard_of(s));
+            apply_guard(s, g);
+            Ok(())
+        })?;
+        host.lock().osc_last_hook_at = None;
+        host.apply_osc7501_batch(
+            vec![
+                ProgramStatus {
+                    state: Osc7501State::Idle,
+                    ..ProgramStatus::default()
+                },
+                ProgramStatus {
+                    state: Osc7501State::Blocked,
+                    kind: Some(Osc7501Kind::Auth),
+                    ..ProgramStatus::default()
+                },
+            ],
+            true,
+            session_gen,
+        );
+        assert_eq!(
+            host.snapshot().input_state,
+            Some(WireInputState::SecurityStop)
+        );
+        assert!(
+            host.lock().osc_last_hook_at.is_none(),
+            "security_stopped must suppress OSC 7501 intervention hooks"
+        );
+        Ok(())
     }
 }
