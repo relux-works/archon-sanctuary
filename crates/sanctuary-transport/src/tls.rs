@@ -155,15 +155,24 @@ impl Identity {
     pub(crate) fn certificate(
         &self,
     ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), TransportError> {
+        let now = time::OffsetDateTime::now_utc();
+        self.certificate_valid(now - time::Duration::hours(1), now + time::Duration::hours(24))
+    }
+
+    /// Self-signed Ed25519 certificate with an explicit validity window.
+    fn certificate_valid(
+        &self,
+        not_before: time::OffsetDateTime,
+        not_after: time::OffsetDateTime,
+    ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), TransportError> {
         let der = self.pkcs8();
         let key_der = PrivatePkcs8KeyDer::from(der.to_vec());
         let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&key_der, &rcgen::PKCS_ED25519)
             .map_err(tls_err)?;
         let mut params =
             rcgen::CertificateParams::new(vec!["localhost".to_owned()]).map_err(tls_err)?;
-        let now = time::OffsetDateTime::now_utc();
-        params.not_before = now - time::Duration::hours(1);
-        params.not_after = now + time::Duration::hours(24);
+        params.not_before = not_before;
+        params.not_after = not_after;
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, "haligward-sanctuary-ed25519");
@@ -237,16 +246,41 @@ fn seed_from_pkcs8(der: &[u8]) -> Result<[u8; 32], TransportError> {
     Ok(out)
 }
 
-/// Extracts the Ed25519 SubjectPublicKey from a DER certificate.
-pub(crate) fn leaf_ed25519_key(cert: &CertificateDer<'_>) -> Result<[u8; 32], TransportError> {
-    let (_, parsed) = x509_parser::parse_x509_certificate(cert.as_ref())
+/// Full client-leaf verification: Ed25519 SubjectPublicKey, Ed25519
+/// signature algorithm, validity window containing `now_secs`, and a valid
+/// self-signature over the exact `tbsCertificate` bytes under the leaf's own
+/// key. Returns the pinned-candidate public key only when all checks pass.
+pub(crate) fn verify_client_leaf(
+    cert: &CertificateDer<'_>,
+    now_secs: u64,
+) -> Result<[u8; 32], TransportError> {
+    let (rest, parsed) = x509_parser::parse_x509_certificate(cert.as_ref())
         .map_err(|_| coded("invalid_client_cert"))?;
+    if !rest.is_empty() {
+        return Err(coded("invalid_client_cert"));
+    }
     let spki = parsed.public_key();
-    if spki.algorithm.algorithm.to_id_string() != ED25519_OID {
+    if spki.algorithm.algorithm.to_id_string() != ED25519_OID
+        || parsed.signature_algorithm.algorithm.to_id_string() != ED25519_OID
+    {
         return Err(coded("client_key_not_ed25519"));
     }
-    <[u8; 32]>::try_from(spki.subject_public_key.data.as_ref())
-        .map_err(|_| coded("client_key_not_ed25519"))
+    let key = <[u8; 32]>::try_from(spki.subject_public_key.data.as_ref())
+        .map_err(|_| coded("client_key_not_ed25519"))?;
+    let now = i64::try_from(now_secs)
+        .ok()
+        .and_then(|secs| x509_parser::time::ASN1Time::from_timestamp(secs).ok())
+        .ok_or_else(|| coded("client_cert_expired"))?;
+    if !parsed.validity().is_valid_at(now) {
+        return Err(coded("client_cert_expired"));
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key)
+        .verify(
+            parsed.tbs_certificate.as_ref(),
+            parsed.signature_value.data.as_ref(),
+        )
+        .map_err(|_| coded("client_cert_bad_signature"))?;
+    Ok(key)
 }
 
 fn algorithms() -> WebPkiSupportedAlgorithms {
@@ -268,10 +302,10 @@ impl ClientCertVerifier for AuthorizedKeysVerifier {
         &self,
         end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
-        _now: UnixTime,
+        now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let key = leaf_ed25519_key(end_entity)
-            .map_err(|_| rustls::Error::General("client_key_not_ed25519".into()))?;
+        let key = verify_client_leaf(end_entity, now.as_secs())
+            .map_err(|e| rustls::Error::General(e.code().to_owned()))?;
         // Constant-time comparison against every pinned key (no early exit).
         let mut allowed = subtle::Choice::from(0u8);
         for candidate in &self.keys {
@@ -418,4 +452,89 @@ pub fn generate_identity_file(path: &Path) -> Result<String, TransportError> {
     file.write_all(body.as_bytes())?;
     file.sync_all()?;
     Ok(format_authorized_key(&public, "sanctuary"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    fn verifier_for(identity: &Identity) -> Result<AuthorizedKeysVerifier, TransportError> {
+        Ok(AuthorizedKeysVerifier {
+            keys: vec![identity.public_key()?],
+            subjects: Vec::new(),
+        })
+    }
+
+    fn verify(v: &AuthorizedKeysVerifier, der: &[u8]) -> Result<ClientCertVerified, rustls::Error> {
+        let cert = CertificateDer::from(der.to_vec());
+        v.verify_client_cert(&cert, &[], UnixTime::since_unix_epoch(std::time::Duration::from_secs(now_secs())))
+    }
+
+    // Claim: an untouched, in-window certificate of a pinned key is admitted
+    // (positive control), while flipping one bit of the X.509 signature
+    // BIT STRING (the final DER byte) or of the signed tbsCertificate makes
+    // `verify_client_cert` refuse it although the SubjectPublicKey still
+    // matches the pinned key.
+    #[test]
+    fn tampered_signature_or_tbs_refused() -> Result<(), TransportError> {
+        let identity = Identity::generate()?;
+        let v = verifier_for(&identity)?;
+        let (cert, _) = identity.certificate()?;
+        assert!(verify(&v, cert.as_ref()).is_ok());
+
+        let mut sig_flip = cert.as_ref().to_vec();
+        let last = sig_flip.len() - 1;
+        sig_flip[last] ^= 0x01;
+        let err = verify(&v, &sig_flip).err().ok_or_else(|| coded("accepted"))?;
+        assert_eq!(err, rustls::Error::General("client_cert_bad_signature".into()));
+
+        let cn = b"haligward-sanctuary-ed25519";
+        let at = cert
+            .as_ref()
+            .windows(cn.len())
+            .position(|w| w == cn)
+            .ok_or_else(|| coded("cn"))?;
+        let mut tbs_flip = cert.as_ref().to_vec();
+        tbs_flip[at] ^= 0x01;
+        let err = verify(&v, &tbs_flip).err().ok_or_else(|| coded("accepted"))?;
+        assert_eq!(err, rustls::Error::General("client_cert_bad_signature".into()));
+        Ok(())
+    }
+
+    // Claim: a correctly self-signed certificate of a pinned key is refused
+    // once outside its validity window (expired, and not yet valid).
+    #[test]
+    fn out_of_window_certificate_refused() -> Result<(), TransportError> {
+        let identity = Identity::generate()?;
+        let v = verifier_for(&identity)?;
+        let now = time::OffsetDateTime::now_utc();
+        let (expired, _) = identity
+            .certificate_valid(now - time::Duration::hours(48), now - time::Duration::hours(24))?;
+        let err = verify(&v, expired.as_ref()).err().ok_or_else(|| coded("accepted"))?;
+        assert_eq!(err, rustls::Error::General("client_cert_expired".into()));
+        let (future, _) = identity
+            .certificate_valid(now + time::Duration::hours(24), now + time::Duration::hours(48))?;
+        let err = verify(&v, future.as_ref()).err().ok_or_else(|| coded("accepted"))?;
+        assert_eq!(err, rustls::Error::General("client_cert_expired".into()));
+        Ok(())
+    }
+
+    // Claim: a valid certificate of a key that is not pinned is refused
+    // (the signature/validity checks do not replace the pin check).
+    #[test]
+    fn unpinned_valid_certificate_refused() -> Result<(), TransportError> {
+        let pinned = Identity::generate()?;
+        let other = Identity::generate()?;
+        let v = verifier_for(&pinned)?;
+        let (cert, _) = other.certificate()?;
+        let err = verify(&v, cert.as_ref()).err().ok_or_else(|| coded("accepted"))?;
+        assert_eq!(err, rustls::Error::General("unauthorized_ed25519_key".into()));
+        Ok(())
+    }
 }

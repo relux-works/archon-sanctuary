@@ -87,3 +87,57 @@ async fn status_not_starved_by_waiters() -> TestResult {
     stop(host).await?;
     Ok(())
 }
+
+// Claim: with the fence `Held`, a parked waiter is NOT offered the queued
+// item (it times out and the item stays queued); after `release`, a waiter
+// receives exactly that item (positive control: the gate is the fence, not
+// a broken queue).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_withheld_while_fence_held() -> TestResult {
+    let home = tmp_home()?;
+    let host = start(cfg(home.path(), "wait-held")?).await?;
+    assert_eq!(call(&host.cfg, "hold", |_| {}).await?.code, "ok");
+    let c = client(&host.cfg);
+    let parked = tokio::spawn(async move { c.wait("wait-held", Duration::from_millis(1500)).await });
+    wait_for_waiters(&host.cfg, 1).await?;
+    assert_eq!(enqueue(&host.cfg, "held-1", "not while held").await?.code, "ok");
+    match parked.await?? {
+        WaitResult::Timeout { state } => assert_eq!(state.pending_interactive.len(), 1),
+        WaitResult::Delivered { .. } => return Err("delivered through a held fence".into()),
+    }
+    let c = client(&host.cfg);
+    let waiter = tokio::spawn(async move { c.wait("wait-held", Duration::from_secs(15)).await });
+    wait_for_waiters(&host.cfg, 1).await?;
+    assert_eq!(call(&host.cfg, "release", |_| {}).await?.code, "ok");
+    match waiter.await?? {
+        WaitResult::Delivered { delivery, state } => {
+            assert_eq!(delivery.combined, "not while held");
+            assert!(state.pending_interactive.is_empty());
+        }
+        WaitResult::Timeout { .. } => return Err("release did not unblock the waiter".into()),
+    }
+    stop(host).await?;
+    Ok(())
+}
+
+// Claim: a security-stopped session never hands queued items to a Tier-1
+// waiter: the wait times out and the item remains queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_withheld_after_security_stop() -> TestResult {
+    let home = tmp_home()?;
+    let mut c = cfg(home.path(), "wait-sec")?;
+    c.input_state = Some(sanctuary_wire::WireInputState::SecurityStop);
+    let host = start(c).await?;
+    assert!(status(&host.cfg).await?.state.security_stopped);
+    let cl = client(&host.cfg);
+    let parked = tokio::spawn(async move { cl.wait("wait-sec", Duration::from_millis(1500)).await });
+    wait_for_waiters(&host.cfg, 1).await?;
+    assert_eq!(enqueue(&host.cfg, "sec-1", "never after security stop").await?.code, "ok");
+    assert_eq!(status(&host.cfg).await?.state.pending_interactive.len(), 1);
+    match parked.await?? {
+        WaitResult::Timeout { state } => assert_eq!(state.pending_interactive.len(), 1),
+        WaitResult::Delivered { .. } => return Err("delivered after security stop".into()),
+    }
+    stop(host).await?;
+    Ok(())
+}

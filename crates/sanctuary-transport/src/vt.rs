@@ -77,7 +77,7 @@ impl Screen {
     }
 
     fn line_feed(&mut self) {
-        if self.row + 1 >= self.rows {
+        if self.row.saturating_add(1) >= self.rows {
             self.scroll_up();
         } else {
             self.row += 1;
@@ -89,16 +89,42 @@ impl Screen {
             self.col = 0;
             self.line_feed();
         }
-        self.grid[self.row][self.col] = ch;
-        self.col += 1;
+        self.row = self.row.min(self.rows.saturating_sub(1));
+        if let Some(cell) = self.grid.get_mut(self.row).and_then(|l| l.get_mut(self.col)) {
+            *cell = ch;
+        }
+        // `col == cols` is the pending-wrap position; never beyond it.
+        self.col = self.col.saturating_add(1).min(self.cols);
     }
 
+    /// Clamps the cursor into the grid after any cursor motion (`col` and
+    /// `row` always address a real cell afterwards).
+    fn clamp_cursor(&mut self) {
+        self.row = self.row.min(self.rows.saturating_sub(1));
+        self.col = self.col.min(self.cols.saturating_sub(1));
+    }
+
+    /// CSI parameters; an all-digit value that overflows `usize` saturates to
+    /// `usize::MAX` (all cursor arithmetic below is saturating).
     fn params(&self) -> Vec<usize> {
         let text = String::from_utf8_lossy(&self.params);
         text.trim_start_matches(['?', '>', '='])
             .split(';')
-            .map(|p| p.parse::<usize>().unwrap_or(0))
+            .map(|p| {
+                let digits: &str = p.split(':').next().unwrap_or("");
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    digits.parse::<usize>().unwrap_or(usize::MAX)
+                } else {
+                    0
+                }
+            })
             .collect()
+    }
+
+    fn clear(line: &mut [char], from: usize, to: usize) {
+        let to = to.min(line.len());
+        let from = from.min(to);
+        line[from..to].iter_mut().for_each(|c| *c = ' ');
     }
 
     fn csi(&mut self, final_byte: u8) {
@@ -109,95 +135,108 @@ impl Screen {
                 Some(v) => v,
             }
         };
+        let last_row = self.rows.saturating_sub(1);
+        let last_col = self.cols.saturating_sub(1);
+        // Erase/insert operations act on the cursor cell; a pending wrap
+        // (`col == cols`) addresses the last column.
+        let row = self.row.min(last_row);
+        let col = self.col.min(self.cols);
         match final_byte {
             b'A' => self.row = self.row.saturating_sub(p(0, 1)),
-            b'B' | b'e' => self.row = (self.row + p(0, 1)).min(self.rows - 1),
-            b'C' | b'a' => self.col = (self.col + p(0, 1)).min(self.cols - 1),
+            b'B' | b'e' => self.row = self.row.saturating_add(p(0, 1)),
+            b'C' | b'a' => self.col = self.col.saturating_add(p(0, 1)),
             b'D' => self.col = self.col.saturating_sub(p(0, 1)),
             b'E' => {
-                self.row = (self.row + p(0, 1)).min(self.rows - 1);
+                self.row = self.row.saturating_add(p(0, 1));
                 self.col = 0;
             }
             b'F' => {
                 self.row = self.row.saturating_sub(p(0, 1));
                 self.col = 0;
             }
-            b'G' | b'`' => self.col = (p(0, 1) - 1).min(self.cols - 1),
-            b'd' => self.row = (p(0, 1) - 1).min(self.rows - 1),
+            b'G' | b'`' => self.col = p(0, 1).saturating_sub(1),
+            b'd' => self.row = p(0, 1).saturating_sub(1),
             b'H' | b'f' => {
-                self.row = (p(0, 1) - 1).min(self.rows - 1);
-                self.col = (p(1, 1) - 1).min(self.cols - 1);
+                self.row = p(0, 1).saturating_sub(1);
+                self.col = p(1, 1).saturating_sub(1);
             }
             b'J' => {
                 let mode = params.first().copied().unwrap_or(0);
-                let (row, col) = (self.row, self.col);
                 match mode {
                     0 => {
-                        self.grid[row][col..].iter_mut().for_each(|c| *c = ' ');
-                        for line in self.grid.iter_mut().skip(row + 1) {
-                            line.iter_mut().for_each(|c| *c = ' ');
+                        for (i, line) in self.grid.iter_mut().enumerate() {
+                            match i.cmp(&row) {
+                                std::cmp::Ordering::Less => {}
+                                std::cmp::Ordering::Equal => Self::clear(line, col, usize::MAX),
+                                std::cmp::Ordering::Greater => Self::clear(line, 0, usize::MAX),
+                            }
                         }
                     }
                     1 => {
-                        for line in self.grid.iter_mut().take(row) {
-                            line.iter_mut().for_each(|c| *c = ' ');
+                        for (i, line) in self.grid.iter_mut().enumerate() {
+                            match i.cmp(&row) {
+                                std::cmp::Ordering::Less => Self::clear(line, 0, usize::MAX),
+                                std::cmp::Ordering::Equal => {
+                                    Self::clear(line, 0, col.saturating_add(1));
+                                }
+                                std::cmp::Ordering::Greater => {}
+                            }
                         }
-                        let end = (col + 1).min(self.cols);
-                        self.grid[row][..end].iter_mut().for_each(|c| *c = ' ');
                     }
                     _ => {
                         for line in &mut self.grid {
-                            line.iter_mut().for_each(|c| *c = ' ');
+                            Self::clear(line, 0, usize::MAX);
                         }
                     }
                 }
             }
             b'K' => {
                 let mode = params.first().copied().unwrap_or(0);
-                let (row, col) = (self.row, self.col.min(self.cols));
-                let line = &mut self.grid[row];
-                match mode {
-                    0 => line[col..].iter_mut().for_each(|c| *c = ' '),
-                    1 => {
-                        let end = (col + 1).min(line.len());
-                        line[..end].iter_mut().for_each(|c| *c = ' ')
+                if let Some(line) = self.grid.get_mut(row) {
+                    match mode {
+                        0 => Self::clear(line, col, usize::MAX),
+                        1 => Self::clear(line, 0, col.saturating_add(1)),
+                        _ => Self::clear(line, 0, usize::MAX),
                     }
-                    _ => line.iter_mut().for_each(|c| *c = ' '),
                 }
             }
             b'X' => {
                 let n = p(0, 1);
-                let (row, col) = (self.row, self.col);
-                let end = (col + n).min(self.cols);
-                self.grid[row][col..end].iter_mut().for_each(|c| *c = ' ');
+                if let Some(line) = self.grid.get_mut(row) {
+                    Self::clear(line, col, col.saturating_add(n));
+                }
             }
             b'P' => {
-                let n = p(0, 1).min(self.cols - self.col);
-                let row = self.row;
-                let col = self.col;
-                let line = &mut self.grid[row];
-                line.drain(col..col + n);
-                line.resize(self.cols, ' ');
+                let cols = self.cols;
+                if let Some(line) = self.grid.get_mut(row) {
+                    let col = col.min(line.len());
+                    let n = p(0, 1).min(line.len().saturating_sub(col));
+                    line.drain(col..col.saturating_add(n));
+                    line.resize(cols, ' ');
+                }
             }
             b'@' => {
-                let n = p(0, 1).min(self.cols - self.col);
-                let row = self.row;
-                let col = self.col;
-                let line = &mut self.grid[row];
-                for _ in 0..n {
-                    line.insert(col, ' ');
+                let cols = self.cols;
+                if let Some(line) = self.grid.get_mut(row) {
+                    let col = col.min(line.len());
+                    let n = p(0, 1).min(cols.saturating_sub(col));
+                    for _ in 0..n {
+                        line.insert(col, ' ');
+                    }
+                    line.truncate(cols);
                 }
-                line.truncate(self.cols);
             }
             b'L' => {
-                for _ in 0..p(0, 1).min(self.rows - self.row) {
+                for _ in 0..p(0, 1).min(self.rows.saturating_sub(row)) {
                     self.grid.pop();
-                    self.grid.insert(self.row, vec![' '; self.cols]);
+                    self.grid.insert(row, vec![' '; self.cols]);
                 }
             }
             b'M' => {
-                for _ in 0..p(0, 1).min(self.rows - self.row) {
-                    self.grid.remove(self.row);
+                for _ in 0..p(0, 1).min(self.rows.saturating_sub(row)) {
+                    if row < self.grid.len() {
+                        self.grid.remove(row);
+                    }
                     self.grid.push(vec![' '; self.cols]);
                 }
             }
@@ -206,12 +245,15 @@ impl Screen {
                     self.scroll_up();
                 }
             }
-            b's' => self.saved = (self.row, self.col),
+            b's' => self.saved = (row, self.col.min(last_col)),
             b'u' => {
-                self.row = self.saved.0.min(self.rows - 1);
-                self.col = self.saved.1.min(self.cols - 1);
+                self.row = self.saved.0;
+                self.col = self.saved.1;
             }
-            _ => {}
+            _ => return,
+        }
+        if !matches!(final_byte, b'J' | b'K' | b'X' | b'P' | b'@' | b'L' | b'M' | b'S' | b's') {
+            self.clamp_cursor();
         }
     }
 
@@ -228,10 +270,16 @@ impl Screen {
                         }
                         b']' | b'P' | b'_' | b'^' => self.state = Parse::Osc,
                         b'(' | b')' | b'*' | b'+' => self.state = Parse::Charset,
-                        b'7' => self.saved = (self.row, self.col),
+                        b'7' => {
+                            self.saved = (
+                                self.row.min(self.rows.saturating_sub(1)),
+                                self.col.min(self.cols.saturating_sub(1)),
+                            );
+                        }
                         b'8' => {
-                            self.row = self.saved.0.min(self.rows - 1);
-                            self.col = self.saved.1.min(self.cols - 1);
+                            self.row = self.saved.0;
+                            self.col = self.saved.1;
+                            self.clamp_cursor();
                         }
                         b'D' => self.line_feed(),
                         b'E' => {
@@ -276,8 +324,14 @@ impl Screen {
             }
             b'\r' => self.col = 0,
             b'\n' | 0x0b | 0x0c => self.line_feed(),
-            0x08 => self.col = self.col.saturating_sub(1),
-            b'\t' => self.col = ((self.col / 8) + 1) * 8,
+            0x08 => {
+                self.col = self.col.saturating_sub(1);
+                self.clamp_cursor();
+            }
+            b'\t' => {
+                self.col = (self.col / 8).saturating_add(1).saturating_mul(8);
+                self.clamp_cursor();
+            }
             0x00..=0x1f | 0x7f => {}
             0x20..=0x7e => {
                 self.utf8.clear();
@@ -301,5 +355,70 @@ impl Screen {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Screen;
+
+    const CSI_FINALS: &[u8] = b"ABCDEFGHJKLMPSX@`adefsu";
+
+    // Claim: a TAB that moves the cursor past the last column (and a run of
+    // TABs) followed by every erase/insert/delete CSI never panics; the
+    // cursor is clamped to the last column, so text written afterwards lands
+    // on the last cell of the same row (regression for the `\t` + `CSI K`
+    // out-of-bounds slice).
+    #[test]
+    fn tab_then_erase_does_not_panic() {
+        for erase in [&b"\x1b[K"[..], b"\x1b[1K", b"\x1b[2K", b"\x1b[J", b"\x1b[1J", b"\x1b[X", b"\x1b[5P", b"\x1b[5@"] {
+            let mut screen = Screen::new(4, 10);
+            screen.feed(b"abcdefghi\t\t\t");
+            screen.feed(erase);
+            screen.feed(b"Z");
+            assert!(screen.col <= screen.cols);
+            assert!(screen.row < screen.rows);
+        }
+        let mut screen = Screen::new(4, 10);
+        screen.feed(b"abcdefghi\tZ");
+        assert_eq!(screen.text(), "abcdefghiZ");
+    }
+
+    // Claim: CSI parameters far beyond `usize` (20+ digits) and exactly
+    // `usize::MAX` saturate instead of overflowing, for every cursor/erase
+    // final byte; the cursor stays inside the grid. Positive control: an
+    // ordinary `CSI 2;3 H` still positions the cursor exactly.
+    #[test]
+    fn huge_csi_parameters_saturate() {
+        let max = usize::MAX.to_string();
+        for param in ["99999999999999999999", "99999999999999999999;99999999999999999999", max.as_str()] {
+            for &fin in CSI_FINALS {
+                let mut screen = Screen::new(5, 12);
+                screen.feed(b"hello\r\nworld");
+                let mut seq = b"\x1b[".to_vec();
+                seq.extend_from_slice(param.as_bytes());
+                seq.push(fin);
+                screen.feed(&seq);
+                screen.feed(b"\x1b[99999999999999999999C\x1b[99999999999999999999B");
+                screen.feed(b"x");
+                assert!(screen.row < screen.rows, "row out of grid after CSI {param}{}", fin as char);
+                assert!(screen.col <= screen.cols, "col out of grid after CSI {param}{}", fin as char);
+            }
+        }
+        let mut screen = Screen::new(5, 12);
+        screen.feed(b"\x1b[2;3HQ");
+        assert_eq!(screen.text(), "\n  Q");
+    }
+
+    // Claim: saved-cursor restore and resize keep the cursor inside a grid
+    // that shrank in between (no out-of-bounds write on the next glyph).
+    #[test]
+    fn restore_after_shrink_is_clamped() {
+        let mut screen = Screen::new(30, 120);
+        screen.feed(b"\x1b[30;120H\x1b7");
+        screen.resize(5, 20);
+        screen.feed(b"\x1b8\x1b[KX\x1b[uY");
+        assert!(screen.row < screen.rows);
+        assert!(screen.col <= screen.cols);
     }
 }

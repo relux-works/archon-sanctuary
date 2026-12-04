@@ -63,6 +63,27 @@ const OUTPUT_LOG_CAP: usize = 64 * 1024;
 pub(crate) const DEFAULT_SUPERVISOR_EVENTS: [&str; 3] =
     ["intervention_needed", "goal_stalled", "goal_completed"];
 
+/// Identity of the goal step a `CheckCmd` / advance was evaluated for. A
+/// result is applied only while the active goal still has this id and index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GoalTag {
+    pub id: String,
+    pub index: i64,
+}
+
+impl GoalTag {
+    fn of(goal: &GoalStatus) -> Self {
+        Self {
+            id: goal.spec.id.clone(),
+            index: goal.current_index,
+        }
+    }
+
+    fn matches(&self, goal: &GoalStatus) -> bool {
+        goal.spec.id == self.id && goal.current_index == self.index
+    }
+}
+
 /// Active interactive workload.
 #[derive(Clone)]
 pub(crate) enum Interactive {
@@ -86,12 +107,19 @@ pub(crate) struct Inner {
     wait_delivering: bool,
     wait_seq: u64,
     hooks_inflight: HashSet<String>,
+    /// Monotonic per-id hook generation, bumped by every external
+    /// `hook.add` / removed by `hook.remove` / `hook.clear`. An in-flight
+    /// delivery settles only the generation it was fired for, so a hook
+    /// replaced under the same `id` is never mutated or removed by the old
+    /// hook's delivery. Hooks loaded from disk are generation 0.
+    hook_gen: HashMap<String, u64>,
+    hook_gen_next: u64,
     reminders_inflight: HashSet<String>,
     background: i64,
     idle_since: Option<Instant>,
     last_nudge: Option<Instant>,
     check_running: bool,
-    check_result: Option<(String, i64, bool, String)>,
+    check_result: Option<(GoalTag, bool, String)>,
     pub attach_active: bool,
     output_log: Vec<u8>,
     output_base: i64,
@@ -1063,11 +1091,23 @@ impl Host {
         self.wake.notify_one();
     }
 
+    /// Core safety gate for Tier-1 delivery: never while frozen, security-
+    /// stopped, stop-requested, or with a fence that is not `Open` (`Held`
+    /// or `Unknown`). Input state is not consulted: the waiter itself is the
+    /// agent asking for its next prompt.
+    pub(crate) fn wait_delivery_admitted(s: &State) -> bool {
+        let g = guard_of(s);
+        core::check_not_security_stopped(g).is_ok()
+            && core::check_not_stop_requested(g).is_ok()
+            && core::check_not_frozen(g).is_ok()
+            && core::check_fence_open(g.fence).is_ok()
+    }
+
     pub(crate) fn claim_for_wait(&self) -> Option<WaitDelivery> {
         let mut inner = self.lock();
         if self.is_shutting_down()
             || inner.poisoned
-            || inner.state.frozen
+            || !Self::wait_delivery_admitted(&inner.state)
             || inner.state.pending_interactive.is_empty()
             || inner.wait_delivering
         {
@@ -1220,6 +1260,8 @@ impl Host {
             apply_guard(s, next);
             Ok(())
         })?;
+        // A released fence may unblock a parked Tier-1 waiter.
+        self.notify_waiters();
         self.wake.notify_one();
         Ok(())
     }
@@ -1319,29 +1361,31 @@ impl Host {
 
     pub(crate) async fn op_goal_advance(&self, req: &Request) -> Result<(), TransportError> {
         self.goal_auth(&req.self_token)?;
-        let (check, index) = {
+        let (check, tag) = {
             let s = &self.lock().state;
             let goal = s.goal.as_ref().ok_or_else(|| coded("goal_not_active"))?;
             core::check_goal_active(goal.state.into()).map_err(core_err)?;
             let idx = usize::try_from(goal.current_index).unwrap_or(usize::MAX);
             let step = goal.steps.get(idx).ok_or_else(|| coded("goal_not_active"))?;
-            (step.check_cmd.clone(), goal.current_index)
+            (step.check_cmd.clone(), GoalTag::of(goal))
         };
         let (ok, reason) = if check.trim().is_empty() {
             (true, String::new())
         } else {
             run_check(&check, &self.cfg.workspace).await
         };
-        self.advance_goal(index, ok, &reason)
+        self.advance_goal(&tag, ok, &reason)
     }
 
-    /// Applies the core `goal_advance` verdict and its follow-up effects.
-    fn advance_goal(&self, index: i64, ok: bool, reason: &str) -> Result<(), TransportError> {
+    /// Applies the core `goal_advance` verdict and its follow-up effects,
+    /// only to the exact goal step `tag` was evaluated for (a goal replaced
+    /// or advanced meanwhile refuses with `goal_not_active`).
+    fn advance_goal(&self, tag: &GoalTag, ok: bool, reason: &str) -> Result<(), TransportError> {
         let outcome = self.commit(|_, s| {
             let Some(goal) = s.goal.as_mut() else {
                 return Err(coded("goal_not_active"));
             };
-            if goal.current_index != index {
+            if !tag.matches(goal) {
                 return Err(coded("goal_not_active"));
             }
             let out = match core::goal_advance(goal_chain(goal), ok) {
@@ -1442,7 +1486,15 @@ impl Host {
         Ok(())
     }
 
+    /// External hook/reminder mutation is refused in `locked` access
+    /// (`SPEC-003`); the in-process supervisor hook never takes this path.
+    fn check_external_mutation(&self) -> Result<(), TransportError> {
+        let s = self.snapshot();
+        self.check_external(&s, true)
+    }
+
     pub(crate) fn op_hook_add(&self, req: &Request) -> Result<(), TransportError> {
+        self.check_external_mutation()?;
         let mut hook = req.hook.clone().ok_or_else(|| coded("invalid_wake_hook"))?;
         hook.id = hook.id.trim().to_owned();
         if hook.id.is_empty() {
@@ -1470,37 +1522,45 @@ impl Host {
         hook.last_fired_at = String::new();
         hook.last_trigger_key = String::new();
         hook.last_delivery_error = String::new();
-        self.commit(|_, s| {
+        self.commit(|inner, s| {
             let hooks = s.wake_hooks.make_mut();
             hooks.retain(|h| h.id != hook.id);
             if hooks.len() >= MAX_HOOKS {
                 return Err(coded("queue_capacity_exceeded"));
             }
+            inner.hook_gen_next = inner.hook_gen_next.saturating_add(1);
+            let generation = inner.hook_gen_next;
+            inner.hook_gen.insert(hook.id.clone(), generation);
             hooks.push(hook);
             Ok(())
         })
     }
 
     pub(crate) fn op_hook_remove(&self, id: &str) -> Result<(), TransportError> {
-        self.commit(|_, s| {
+        self.check_external_mutation()?;
+        self.commit(|inner, s| {
             let hooks = s.wake_hooks.make_mut();
             let before = hooks.len();
             hooks.retain(|h| h.id != id);
             if hooks.len() == before {
                 return Err(coded("wake_hook_not_found"));
             }
+            inner.hook_gen.remove(id);
             Ok(())
         })
     }
 
     pub(crate) fn op_hook_clear(&self) -> Result<(), TransportError> {
-        self.commit(|_, s| {
+        self.check_external_mutation()?;
+        self.commit(|inner, s| {
             s.wake_hooks = GoSlice::default();
+            inner.hook_gen.clear();
             Ok(())
         })
     }
 
     pub(crate) fn op_reminder_add(&self, req: &Request) -> Result<(), TransportError> {
+        self.check_external_mutation()?;
         let mut r = req.reminder.clone().ok_or_else(|| coded("invalid_reminder"))?;
         r.id = r.id.trim().to_owned();
         if r.id.is_empty() {
@@ -1546,6 +1606,7 @@ impl Host {
     }
 
     pub(crate) fn op_reminder_remove(&self, id: &str) -> Result<(), TransportError> {
+        self.check_external_mutation()?;
         self.commit(|_, s| {
             let list = s.reminders.make_mut();
             let before = list.len();
@@ -1558,6 +1619,7 @@ impl Host {
     }
 
     pub(crate) fn op_reminder_clear(&self) -> Result<(), TransportError> {
+        self.check_external_mutation()?;
         self.commit(|_, s| {
             s.reminders = GoSlice::default();
             Ok(())
@@ -1681,14 +1743,19 @@ impl Host {
         let (hooks, reminders, frozen, feats) = {
             let inner = self.lock();
             (
-                inner.state.wake_hooks.as_slice().to_vec(),
+                inner
+                    .state
+                    .wake_hooks
+                    .iter()
+                    .map(|h| (h.clone(), inner.hook_gen.get(&h.id).copied().unwrap_or(0)))
+                    .collect::<Vec<_>>(),
                 inner.state.reminders.as_slice().to_vec(),
                 inner.state.frozen,
                 features(&inner.state),
             )
         };
         if let Some(arc) = arc {
-            for hook in hooks {
+            for (hook, generation) in hooks {
                 if core::evaluate_wake_hook(hook_state(&hook), bit, fp, frozen, feats.wake_hooks)
                     != WakeDecision::Fire
                 {
@@ -1700,7 +1767,7 @@ impl Host {
                 let host = arc.clone();
                 let (event, key, detail) = (event.to_owned(), key.to_owned(), detail.to_owned());
                 tokio::spawn(async move {
-                    host.deliver_hook(hook, &event, &key, &detail).await;
+                    host.deliver_hook(hook, generation, &event, &key, &detail).await;
                 });
             }
         }
@@ -1716,7 +1783,14 @@ impl Host {
         }
     }
 
-    async fn deliver_hook(self: Arc<Self>, hook: WakeHook, event: &str, key: &str, detail: &str) {
+    async fn deliver_hook(
+        self: Arc<Self>,
+        hook: WakeHook,
+        generation: u64,
+        event: &str,
+        key: &str,
+        detail: &str,
+    ) {
         let execution = self.cfg.execution.clone();
         let message = render_hook_message(&hook, event, &execution, detail);
         let mut attempts = 0usize;
@@ -1758,6 +1832,10 @@ impl Host {
         let fp = util::trigger_fingerprint(key);
         let _ = self.commit(|inner, s| {
             inner.hooks_inflight.remove(&hook.id);
+            // Settle only the hook generation this delivery was fired for.
+            if inner.hook_gen.get(&hook.id).copied().unwrap_or(0) != generation {
+                return Ok(());
+            }
             let hooks = s.wake_hooks.make_mut();
             let Some(idx) = hooks.iter().position(|h| h.id == hook.id) else {
                 return Ok(());
@@ -2042,13 +2120,13 @@ impl Host {
             // Async CheckCmd: never on the RPC path (HS-RSHELL-007.2).
             let cached = self.lock().check_result.clone();
             match cached {
-                Some((gid, i, ok, reason)) if gid == goal.spec.id && i == goal.current_index => {
+                Some((tag, ok, reason)) if tag.matches(&goal) => {
                     if ok {
-                        let _ = self.advance_goal(goal.current_index, true, "");
+                        let _ = self.advance_goal(&tag, true, "");
                     } else {
                         self.lock().check_result = None;
                         let _ = self.commit(|_, s| {
-                            if let Some(g) = s.goal.as_mut() {
+                            if let Some(g) = s.goal.as_mut().filter(|g| tag.matches(g)) {
                                 g.predicate_satisfied = false;
                                 g.last_reason = reason;
                             }
@@ -2066,12 +2144,15 @@ impl Host {
                     drop(inner);
                     let host = self.clone();
                     let cmd = step.check_cmd.clone();
-                    let (gid, i) = (goal.spec.id.clone(), goal.current_index);
+                    let tag = GoalTag::of(&goal);
                     tokio::spawn(async move {
                         let (ok, reason) = run_check(&cmd, &host.cfg.workspace).await;
                         let mut inner = host.lock();
                         inner.check_running = false;
-                        inner.check_result = Some((gid, i, ok, reason));
+                        // Discard a result for a goal that was replaced,
+                        // cleared or advanced while the check ran.
+                        let current = inner.state.goal.as_ref().is_some_and(|g| tag.matches(g));
+                        inner.check_result = current.then_some((tag, ok, reason));
                     });
                 }
             }
@@ -2331,3 +2412,63 @@ fn step_prompt(goal: &GoalStatus) -> String {
     format!("[Goal Chain Step {}/{total}] Objective: {objective}", idx + 1)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_state() -> State {
+        State {
+            fence: Some(WireFence::Open),
+            input_state: Some(WireInputState::Busy),
+            access_mode: Some(WireAccessMode::Local),
+            ..State::default()
+        }
+    }
+
+    // Claim: the Tier-1 gate admits an open, running session even while the
+    // input is busy (positive control) and refuses each unsafe guard on its
+    // own: Held fence, Unknown/missing fence, frozen, stop requested and
+    // security stopped.
+    #[test]
+    fn wait_gate_refuses_every_unsafe_guard() {
+        assert!(Host::wait_delivery_admitted(&open_state()));
+        type Edit = fn(&mut State);
+        let cases: [(&str, Edit); 6] = [
+            ("held", |s| s.fence = Some(WireFence::Held)),
+            ("unknown", |s| s.fence = Some(WireFence::Unknown)),
+            ("missing", |s| s.fence = None),
+            ("frozen", |s| s.frozen = true),
+            ("stop", |s| s.stop_requested = true),
+            ("security", |s| s.security_stopped = true),
+        ];
+        for (name, edit) in cases {
+            let mut s = open_state();
+            edit(&mut s);
+            assert!(!Host::wait_delivery_admitted(&s), "{name} must block wait delivery");
+        }
+    }
+
+    // Claim: a goal tag matches only the same goal id at the same step
+    // index; a replaced goal (new id, same index) or an advanced goal
+    // (same id, next index) is not matched.
+    #[test]
+    fn goal_tag_matches_exact_step_only() {
+        let goal = GoalStatus {
+            spec: GoalSpec {
+                id: "goal-a".to_owned(),
+                ..GoalSpec::default()
+            },
+            current_index: 0,
+            ..GoalStatus::default()
+        };
+        let tag = GoalTag::of(&goal);
+        assert!(tag.matches(&goal));
+        let mut replaced = goal.clone();
+        replaced.spec.id = "goal-b".to_owned();
+        assert!(!tag.matches(&replaced));
+        let mut advanced = goal.clone();
+        advanced.current_index = 1;
+        assert!(!tag.matches(&advanced));
+    }
+}

@@ -66,3 +66,34 @@ async fn group_mode_requires_group() -> TestResult {
     assert!(!c.host_socket.exists());
     Ok(())
 }
+
+// Claim: a group-shared 0660 socket whose parent is the session state
+// directory is refused with `socket_directory_not_private` before any
+// directory is chmodded: the pre-existing 0700 state dir keeps 0700 and no
+// socket is bound. Positive control: the same ACL with the socket in a
+// separate run directory binds a 0660 socket in a 0770 directory while the
+// state dir stays 0700.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_socket_never_loosens_state_dir() -> TestResult {
+    use std::os::unix::fs::DirBuilderExt;
+    let home = tmp_home()?;
+    let gid = nix::unistd::getgid().as_raw().to_string();
+    let mut c = cfg(home.path(), "shared")?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&c.state_dir)?;
+    c.socket_acl = SocketAcl { socket_group: Some(gid.clone()), socket_mode: 0o660 };
+    assert_eq!(c.host_socket.parent(), Some(c.state_dir.as_path()));
+    let err = tokio::time::timeout(Duration::from_secs(10), run_host(c.clone())).await?;
+    assert_eq!(err.err().map(|e| e.code().to_owned()).as_deref(), Some("socket_directory_not_private"));
+    assert!(!c.host_socket.exists());
+    assert_eq!(std::fs::metadata(&c.state_dir)?.permissions().mode() & 0o777, 0o700);
+
+    let run_dir = home.path().join("run").join("shared");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&run_dir)?;
+    c.host_socket = run_dir.join("host.sock");
+    let host = start(c).await?;
+    assert_eq!(std::fs::metadata(&host.cfg.host_socket)?.permissions().mode() & 0o777, 0o660);
+    assert_eq!(std::fs::metadata(&run_dir)?.permissions().mode() & 0o777, 0o770);
+    assert_eq!(std::fs::metadata(&host.cfg.state_dir)?.permissions().mode() & 0o777, 0o700);
+    stop(host).await?;
+    Ok(())
+}

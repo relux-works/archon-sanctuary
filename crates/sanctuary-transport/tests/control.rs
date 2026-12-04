@@ -146,3 +146,52 @@ async fn switch_mode_preserves_reminders() -> TestResult {
     stop(host).await?;
     Ok(())
 }
+
+// Claim: in `locked` access every external hook/reminder mutation
+// (`hook.add/remove/clear`, `reminder.add/remove/clear`) plus `enqueue`,
+// `switch_mode` and `attach` is refused with `access_locked` and leaves the
+// hook and reminder lists empty. Positive control: the same hook/reminder
+// requests succeed on a `local` host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn locked_refuses_external_mutations() -> TestResult {
+    use sanctuary_wire::{Reminder, WakeHook, WireAccessMode};
+    let hook = || WakeHook {
+        id: "lh".to_owned(),
+        events: GoSlice::from(vec!["goal_step".to_owned()]),
+        command: "true".to_owned(),
+        ..WakeHook::default()
+    };
+    let reminder = || Reminder { id: "lr".to_owned(), prompt: "ping".to_owned(), every_seconds: 60, ..Reminder::default() };
+
+    let home = tmp_home()?;
+    let mut c = cfg(home.path(), "locked-mut")?;
+    c.access_mode = WireAccessMode::Locked;
+    let host = start(c).await?;
+    let h = &host.cfg;
+    assert_eq!(call(h, "hook.add", |r| r.hook = Some(hook())).await?.code, "access_locked");
+    assert_eq!(call(h, "hook.remove", |r| r.hook_id = "lh".to_owned()).await?.code, "access_locked");
+    assert_eq!(call(h, "hook.clear", |_| {}).await?.code, "access_locked");
+    assert_eq!(call(h, "reminder.add", |r| r.reminder = Some(reminder())).await?.code, "access_locked");
+    assert_eq!(call(h, "reminder.remove", |r| r.reminder_id = "lr".to_owned()).await?.code, "access_locked");
+    assert_eq!(call(h, "reminder.clear", |_| {}).await?.code, "access_locked");
+    assert_eq!(enqueue(h, "ext", "x").await?.code, "access_locked");
+    assert_eq!(call(h, "switch_mode", |r| r.mode = "interactive".to_owned()).await?.code, "access_locked");
+    let attach = client(h).attach_stream("locked-mut", 24, 80).await;
+    assert_eq!(attach.err().map(|e| e.code().to_owned()).as_deref(), Some("access_locked"));
+    let st = status(h).await?.state;
+    assert!(st.wake_hooks.is_empty() && st.reminders.is_empty());
+    assert_eq!(st.mode, Some(WireMode::Headless));
+    stop(host).await?;
+
+    let home = tmp_home()?;
+    let host = start(cfg(home.path(), "local-mut")?).await?;
+    let h = &host.cfg;
+    assert_eq!(call(h, "hook.add", |r| r.hook = Some(hook())).await?.code, "ok");
+    assert_eq!(call(h, "reminder.add", |r| r.reminder = Some(reminder())).await?.code, "ok");
+    assert_eq!(call(h, "hook.remove", |r| r.hook_id = "lh".to_owned()).await?.code, "ok");
+    assert_eq!(call(h, "reminder.remove", |r| r.reminder_id = "lr".to_owned()).await?.code, "ok");
+    assert_eq!(call(h, "hook.clear", |_| {}).await?.code, "ok");
+    assert_eq!(call(h, "reminder.clear", |_| {}).await?.code, "ok");
+    stop(host).await?;
+    Ok(())
+}

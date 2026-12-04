@@ -134,10 +134,50 @@ pub(crate) fn validate_acl(acl: &SocketAcl) -> Result<(), TransportError> {
     }
 }
 
-/// Validates the ACL request and the socket's parent directory.
-pub(crate) fn prepare_socket_dir(path: &Path, acl: &SocketAcl) -> Result<ListenAcl, TransportError> {
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// A group-shared (`0660`) socket needs a `0770` directory; that directory
+/// must never be the private (`0700`) session `state_dir`, whose privacy the
+/// `SessionStore` depends on. Cross-UID sockets belong in a separate run
+/// directory such as `/opt/haligward/run/<exec>/host.sock`.
+pub(crate) fn check_socket_dir_separation(
+    socket: &Path,
+    acl: &SocketAcl,
+    state_dir: &Path,
+) -> Result<(), TransportError> {
+    let group = acl.socket_group.as_deref().map(str::trim).filter(|g| !g.is_empty());
+    let shared = acl.socket_mode == 0o660 || (acl.socket_mode == 0 && group.is_some());
+    if !shared {
+        return Ok(());
+    }
+    let parent = socket.parent().ok_or_else(|| coded("invalid_socket_path"))?;
+    if same_dir(parent, state_dir) {
+        return Err(TransportError::coded(
+            "socket_directory_not_private",
+            "a 0660 socket must not live in the 0700 state directory; use a separate 0770 run directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates the ACL request and the socket's parent directory. With
+/// `state_dir`, a group-shared socket inside it is refused before any
+/// permission change.
+pub(crate) fn prepare_socket_dir(
+    path: &Path,
+    acl: &SocketAcl,
+    state_dir: Option<&Path>,
+) -> Result<ListenAcl, TransportError> {
     sanctuary_store::validate_socket_path(path)?;
     validate_acl(acl)?;
+    if let Some(state_dir) = state_dir {
+        check_socket_dir_separation(path, acl, state_dir)?;
+    }
     let group = acl
         .socket_group
         .as_deref()
@@ -230,8 +270,9 @@ pub(crate) async fn probe_socket(path: &Path) -> Result<SocketProbe, TransportEr
 pub(crate) async fn bind_socket(
     path: &Path,
     acl: &SocketAcl,
+    state_dir: Option<&Path>,
 ) -> Result<(UnixListener, ListenAcl), TransportError> {
-    let listen = prepare_socket_dir(path, acl)?;
+    let listen = prepare_socket_dir(path, acl, state_dir)?;
     match probe_socket(path).await? {
         SocketProbe::Absent => {}
         SocketProbe::Stale => match fs::remove_file(path) {

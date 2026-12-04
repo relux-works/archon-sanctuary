@@ -184,7 +184,7 @@ impl RunnerServer {
                 return Err(coded("invalid_runner_plan"));
             }
         // Bind before workload creation: an occupied endpoint has no spawn effect.
-        let (listener, _) = ipc::bind_socket(&cfg.socket, &crate::SocketAcl::default()).await?;
+        let (listener, _) = ipc::bind_socket(&cfg.socket, &crate::SocketAcl::default(), None).await?;
         let instance = crate::util::random_hex(16);
         let (exited_tx, _) = watch::channel(false);
         let internal = cfg.plan.is_none();

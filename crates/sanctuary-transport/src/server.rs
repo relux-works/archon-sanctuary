@@ -559,6 +559,10 @@ pub(crate) async fn run(cfg: HostConfig) -> Result<(), TransportError> {
     if cfg.mode == sanctuary_wire::WireMode::Headless || cfg.spawn_runner {
         sanctuary_store::validate_socket_path(&cfg.runner_socket)?;
     }
+    // Before touching any directory: a group-shared socket never lives in
+    // (and never loosens) the private state directory.
+    ipc::validate_acl(&cfg.socket_acl)?;
+    ipc::check_socket_dir_separation(&cfg.host_socket, &cfg.socket_acl, &cfg.state_dir)?;
     if cfg.fresh && cfg.state_dir.is_dir() {
         // Never unlink state guarded by a live host.lock: take the lock first
         // (fails `host_already_active`), clear state and sockets while holding
@@ -581,7 +585,6 @@ pub(crate) async fn run(cfg: HostConfig) -> Result<(), TransportError> {
             .mode(0o700)
             .create(parent)?;
     }
-    ipc::validate_acl(&cfg.socket_acl)?;
     let state_dir = cfg.state_dir.clone();
     let store = sanctuary_store::SessionStore::open(&state_dir)?;
     // A first start that fails before persisting anything must not leave a
@@ -592,7 +595,7 @@ pub(crate) async fn run(cfg: HostConfig) -> Result<(), TransportError> {
         }
     };
     let prior = store.read()?;
-    let (listener, acl) = match ipc::bind_socket(&cfg.host_socket, &cfg.socket_acl).await {
+    let (listener, acl) = match ipc::bind_socket(&cfg.host_socket, &cfg.socket_acl, Some(&cfg.state_dir)).await {
         Ok(bound) => bound,
         Err(e) => {
             drop(store);

@@ -8,11 +8,62 @@ use crate::{
 };
 use sanctuary_wire::{AttachFrame, MAX_FRAME_BYTES, Request, Response, WaitAck};
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+
+/// Read half of an `attach` stream. Partial frame bytes live in `pending`
+/// (owned by the handle, not the future), and the only await point is the
+/// cancel-safe `fill_buf`, after which bytes are moved and consumed
+/// synchronously: dropping `recv` at any point never loses data.
+pub(crate) struct AttachReaderInner {
+    reader: BufReader<ReadHalf<BoxIo>>,
+    pending: Vec<u8>,
+}
+
+impl AttachReaderInner {
+    pub(crate) async fn recv(&mut self) -> Result<Option<AttachFrame>, TransportError> {
+        let Self { reader, pending } = self;
+        loop {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                if pending.is_empty() {
+                    return Ok(None);
+                }
+                pending.clear();
+                return Err(coded("invalid_frame"));
+            }
+            let (take, complete) = match available.iter().position(|b| *b == b'\n') {
+                Some(pos) => (pos + 1, true),
+                None => (available.len(), false),
+            };
+            if pending.len().saturating_add(take) > MAX_FRAME_BYTES {
+                reader.consume(take);
+                pending.clear();
+                return Err(coded("frame_too_large"));
+            }
+            pending.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            if complete {
+                let frame = std::mem::take(pending);
+                return Ok(Some(serde_json::from_slice(&frame)?));
+            }
+        }
+    }
+}
+
+/// Write half of an `attach` stream.
+pub(crate) struct AttachWriterInner {
+    writer: WriteHalf<BoxIo>,
+}
+
+impl AttachWriterInner {
+    pub(crate) async fn send(&mut self, frame: &AttachFrame) -> Result<(), TransportError> {
+        ipc::write_frame(&mut self.writer, frame).await
+    }
+}
 
 pub(crate) struct AttachInner {
-    pub reader: BufReader<ReadHalf<BoxIo>>,
-    pub writer: WriteHalf<BoxIo>,
+    pub reader: AttachReaderInner,
+    pub writer: AttachWriterInner,
 }
 
 pub(crate) async fn connect(
@@ -164,16 +215,15 @@ pub(crate) async fn attach(
     if first.code != "ok" {
         return Err(TransportError::coded(first.code.clone(), first.code));
     }
-    Ok((first, AttachInner { reader, writer }))
-}
-
-pub(crate) async fn send_frame(inner: &mut AttachInner, frame: &AttachFrame) -> Result<(), TransportError> {
-    ipc::write_frame(&mut inner.writer, frame).await
-}
-
-pub(crate) async fn recv_frame(inner: &mut AttachInner) -> Result<Option<AttachFrame>, TransportError> {
-    match ipc::read_frame(&mut inner.reader).await? {
-        Some(frame) => Ok(Some(serde_json::from_slice(&frame)?)),
-        None => Ok(None),
-    }
+    // Bytes already buffered behind the first response stay in `reader`.
+    Ok((
+        first,
+        AttachInner {
+            reader: AttachReaderInner {
+                reader,
+                pending: Vec::new(),
+            },
+            writer: AttachWriterInner { writer },
+        },
+    ))
 }

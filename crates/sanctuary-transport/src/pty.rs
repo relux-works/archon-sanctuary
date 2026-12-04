@@ -9,14 +9,18 @@
 
 use crate::{TransportError, util::coded, vt::Screen};
 use nix::{
-    pty::{Winsize, openpty},
+    fcntl::{FcntlArg, FdFlag, fcntl},
+    pty::{OpenptyResult, Winsize, openpty},
     sys::signal::{Signal, killpg},
     unistd::Pid,
 };
 use std::{
     collections::VecDeque,
     io::{Read, Write},
-    os::{fd::OwnedFd, unix::process::CommandExt},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, mpsc},
@@ -63,6 +67,21 @@ impl Ring {
     }
 }
 
+/// `openpty` followed immediately by `FD_CLOEXEC` on BOTH descriptors
+/// (`SPEC-006` §5): `openpty(3)` returns inheritable fds, so without this the
+/// workload (and any concurrently spawned process) would inherit the master
+/// and the original slave above fd 2. The child still gets the slave as its
+/// stdio because `dup2` onto 0/1/2 clears close-on-exec on the copies.
+pub(crate) fn open_pty_cloexec(size: &Winsize) -> Result<OpenptyResult, TransportError> {
+    let pty = openpty(Some(size), None)
+        .map_err(|e| TransportError::coded("native_start_failed", e.to_string()))?;
+    for fd in [pty.master.as_raw_fd(), pty.slave.as_raw_fd()] {
+        fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+            .map_err(|e| TransportError::coded("native_start_failed", e.to_string()))?;
+    }
+    Ok(pty)
+}
+
 pub(crate) struct NativeSession {
     pid: i64,
     input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
@@ -91,8 +110,7 @@ impl NativeSession {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        let pty = openpty(Some(&size), None)
-            .map_err(|e| TransportError::coded("native_start_failed", e.to_string()))?;
+        let pty = open_pty_cloexec(&size)?;
         let slave = pty.slave;
         let io_err = |e: std::io::Error| TransportError::coded("native_start_failed", e.to_string());
         let mut command = std::process::Command::new(program);
@@ -313,4 +331,67 @@ pub(crate) fn translate_keys(payload: &str) -> Vec<u8> {
         rest = chars.as_str();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lists every fd >= 3 that is a terminal, as seen by a `/bin/sh` child.
+    const SCAN: &str = "[ -t 0 ] && echo STDIN-IS-TTY; \
+        for f in /dev/fd/*; do n=${f##*/}; \
+        if [ \"$n\" -ge 3 ] 2>/dev/null && [ -t \"$n\" ]; then echo TTYFD:$n; fi; done; \
+        echo FDSCAN-DONE";
+
+    fn winsize() -> Winsize {
+        Winsize {
+            ws_row: 24,
+            ws_col: 200,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
+    }
+
+    // Claim: both descriptors returned by `open_pty_cloexec` carry
+    // FD_CLOEXEC, and a NativeSession workload sees zero inherited terminal
+    // fds >= 3 while its stdin is the PTY slave (positive control that the
+    // scan detects terminals at all). Negative control: the same scan in a
+    // child spawned while a raw `openpty` pair (no CLOEXEC) is open does
+    // report leaked terminal fds, so the detector can fail.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pty_child_inherits_no_pty_fds() -> Result<(), Box<dyn std::error::Error>> {
+        let pty = open_pty_cloexec(&winsize())?;
+        for fd in [pty.master.as_raw_fd(), pty.slave.as_raw_fd()] {
+            let flags = FdFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFD)?);
+            assert!(flags.contains(FdFlag::FD_CLOEXEC), "fd {fd} lacks FD_CLOEXEC");
+        }
+        drop(pty);
+
+        let spec = StartSpec {
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), SCAN.to_owned()],
+            rows: 24,
+            cols: 200,
+            scrollback_lines: 1000,
+            ..StartSpec::default()
+        };
+        let session = NativeSession::start(&spec)?;
+        let mut exited = session.exited();
+        tokio::time::timeout(Duration::from_secs(10), exited.wait_for(|e| *e)).await??;
+        let out = String::from_utf8_lossy(&session.replay()).into_owned();
+        assert!(out.contains("FDSCAN-DONE"), "scan incomplete: {out:?}");
+        assert!(out.contains("STDIN-IS-TTY"), "scan cannot see the slave: {out:?}");
+        assert!(!out.contains("TTYFD:"), "PTY fds leaked into the child: {out:?}");
+
+        let raw = openpty(Some(&winsize()), None)?;
+        let control = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(SCAN)
+            .stdin(Stdio::null())
+            .output()?;
+        drop(raw);
+        let text = String::from_utf8_lossy(&control.stdout);
+        assert!(text.contains("FDSCAN-DONE"));
+        assert!(text.contains("TTYFD:"), "control spawn should inherit raw openpty fds: {text:?}");
+        Ok(())
+    }
 }

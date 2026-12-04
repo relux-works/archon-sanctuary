@@ -134,3 +134,53 @@ async fn plan_file_private_and_removed() -> TestResult {
     assert_eq!(call(&c, "stop", |_| {}).await?.code, "ok");
     Ok(())
 }
+
+// Claim: when an unrelated host is already accepting on the target socket,
+// `spawn_detached` refuses with `host_already_active` instead of reporting
+// that host's healthy `status` as its own daemon, and the running host is
+// left untouched (it still answers `status`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refuses_when_socket_already_live() -> TestResult {
+    let _serial = SERIAL.lock().await;
+    let home = tmp_home()?;
+    let running = start(cfg(home.path(), "busy")?).await?;
+    let fx = write_fixture(home.path(), &serde_json::json!({"execution": "busy", "home": home.path()}))?;
+    let err = spawn_detached(detach_cfg(home.path(), "busy", &fx)?)
+        .await
+        .err()
+        .ok_or("detach must not succeed against a live unrelated host")?;
+    assert_eq!(err.code(), "host_already_active");
+    assert_eq!(status(&running.cfg).await?.code, "ok");
+    stop(running).await?;
+    Ok(())
+}
+
+// Claim: a listener that appears only after the spawn (so the pre-spawn probe
+// sees no socket) still cannot vouch for the spawned child: its kernel peer
+// PID differs from the child's, so the launcher fails `host_already_active`
+// and kills the child it started rather than returning a false receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refuses_readiness_from_foreign_peer_pid() -> TestResult {
+    let _serial = SERIAL.lock().await;
+    let home = tmp_home()?;
+    let host_cfg = cfg(home.path(), "foreign")?;
+    let late = host_cfg.clone();
+    let late_host = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        start(late).await.map_err(|e| e.to_string())
+    });
+    let d = DetachConfig {
+        exe: "/bin/sleep".into(),
+        args: vec!["30".to_owned()],
+        socket_path: host_cfg.host_socket.clone(),
+        log_path: home.path().join("foreign.log"),
+        stdin_plan: None,
+        ready_timeout: Duration::from_secs(10),
+        extra_env: Vec::new(),
+    };
+    let err = spawn_detached(d).await.err().ok_or("foreign listener vouched for the child")?;
+    assert_eq!(err.code(), "host_already_active");
+    let running = late_host.await??;
+    stop(running).await?;
+    Ok(())
+}

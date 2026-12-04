@@ -169,11 +169,54 @@ pub struct AttachClientStream {
 
 impl AttachClientStream {
     pub async fn send_frame(&mut self, frame: &AttachFrame) -> Result<(), TransportError> {
-        client::send_frame(&mut self.inner, frame).await
+        self.inner.writer.send(frame).await
     }
 
+    /// Cancel-safe: dropping the future mid-frame keeps the partial bytes
+    /// for the next call.
     pub async fn recv_frame(&mut self) -> Result<Option<AttachFrame>, TransportError> {
-        client::recv_frame(&mut self.inner).await
+        self.inner.reader.recv().await
+    }
+
+    /// Splits into independently owned halves (e.g. a dedicated reader task
+    /// next to an input-forwarding writer).
+    pub fn into_split(self) -> (AttachClientWriter, AttachClientReader) {
+        let client::AttachInner { reader, writer } = self.inner;
+        (
+            AttachClientWriter {
+                _private: (),
+                inner: writer,
+            },
+            AttachClientReader {
+                _private: (),
+                inner: reader,
+            },
+        )
+    }
+}
+
+/// Write half of a split `attach` stream.
+pub struct AttachClientWriter {
+    _private: (),
+    inner: client::AttachWriterInner,
+}
+
+impl AttachClientWriter {
+    pub async fn send_frame(&mut self, frame: &AttachFrame) -> Result<(), TransportError> {
+        self.inner.send(frame).await
+    }
+}
+
+/// Read half of a split `attach` stream; `recv_frame` keeps partial frame
+/// bytes in a persistent buffer, so it is cancel-safe (`select!`/timeouts).
+pub struct AttachClientReader {
+    _private: (),
+    inner: client::AttachReaderInner,
+}
+
+impl AttachClientReader {
+    pub async fn recv_frame(&mut self) -> Result<Option<AttachFrame>, TransportError> {
+        self.inner.recv().await
     }
 }
 

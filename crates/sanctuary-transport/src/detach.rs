@@ -1,6 +1,10 @@
 //! Zero FD-leak, nested-safe `--detach` daemonization (`HS-RSHELL-005`).
 
-use crate::{ControlClient, DetachConfig, DetachReceipt, TransportError, util};
+use crate::{
+    ControlClient, DetachConfig, DetachReceipt, TransportError,
+    ipc::{self, SocketProbe},
+    util,
+};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use sanctuary_wire::Request;
 use std::{
@@ -11,6 +15,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+use tokio::net::UnixStream;
 
 const DETACHED_ENV: [&str; 2] = ["HALIGWARD_SANCTUARY_DETACHED", "ARCHON_SANCTUARY_DETACHED"];
 const LOG_TAIL: usize = 2048;
@@ -56,9 +61,13 @@ fn private_plan_file(dir: &Path, plan: &[u8]) -> Result<PathBuf, TransportError>
 }
 
 fn fail(log: &Path, why: &str) -> TransportError {
+    fail_with("daemon_start_failed", log, why)
+}
+
+fn fail_with(code: &str, log: &Path, why: &str) -> TransportError {
     let tail = util::file_tail(log, LOG_TAIL);
     TransportError::coded(
-        "daemon_start_failed",
+        code,
         if tail.trim().is_empty() {
             why.to_owned()
         } else {
@@ -75,6 +84,14 @@ pub(crate) async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, T
         .map(Path::to_path_buf)
         .ok_or_else(|| TransportError::coded("daemon_start_failed", "invalid log path"))?;
     std::fs::create_dir_all(&log_dir)?;
+    // An already-live listener would answer the readiness probe on behalf of
+    // an unrelated daemon; refuse before spawning anything (HS-RSHELL-006).
+    if ipc::probe_socket(&cfg.socket_path).await.ok() == Some(SocketProbe::Live) {
+        return Err(TransportError::coded(
+            "host_already_active",
+            format!("{} is already accepting connections", cfg.socket_path.display()),
+        ));
+    }
     mark_inherited_fds_cloexec()?;
     let mut args = cfg.args.clone();
     let plan_file = match cfg.stdin_plan.as_deref() {
@@ -137,7 +154,14 @@ pub(crate) async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, T
             ));
         }
         if let Ok(resp) = client.request(&status_req).await
-            && resp.code == "ok" {
+            && resp.code == "ok"
+        {
+            // Only our own child may vouch for readiness: the kernel peer PID
+            // of the listener must be the spawned child, and it must still be
+            // running (an early exit means someone else answered).
+            let peer = listener_peer_pid(&cfg.socket_path).await;
+            let alive = matches!(child.try_wait(), Ok(None));
+            if alive && peer_matches(peer, child.id()) {
                 cleanup(&plan_file);
                 return Ok(DetachReceipt {
                     host_pid: child.id(),
@@ -145,6 +169,19 @@ pub(crate) async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, T
                     status: resp,
                 });
             }
+            let _ = child.kill();
+            let _ = child.wait();
+            cleanup(&plan_file);
+            return Err(fail_with(
+                "host_already_active",
+                &cfg.log_path,
+                &format!(
+                    "host.sock answered from pid {} instead of the spawned daemon {}",
+                    peer.map_or_else(|| "unknown".to_owned(), |p| p.to_string()),
+                    child.id()
+                ),
+            ));
+        }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
@@ -153,6 +190,21 @@ pub(crate) async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, T
         }
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Kernel peer PID (`LOCAL_PEEREPID` / `SO_PEERCRED`) of the process that
+/// listens on `socket`; `None` when it cannot be determined.
+async fn listener_peer_pid(socket: &Path) -> Option<i32> {
+    let stream = tokio::time::timeout(Duration::from_millis(500), UnixStream::connect(socket))
+        .await
+        .ok()?
+        .ok()?;
+    stream.peer_cred().ok()?.pid()
+}
+
+/// Fails closed: an unknown peer PID never vouches for the child.
+fn peer_matches(peer: Option<i32>, child: u32) -> bool {
+    peer.and_then(|p| u32::try_from(p).ok()) == Some(child)
 }
 
 /// Runs inside the detached child before anything else: new session, no

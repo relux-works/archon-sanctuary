@@ -182,3 +182,68 @@ async fn invalid_hooks_refused() -> TestResult {
     stop(host).await?;
     Ok(())
 }
+
+// Claim: an in-flight delivery of one-shot hook A never settles a hook B
+// that replaced A under the same `id`: after A's slow command succeeds, B is
+// still registered, untouched (fired_count 0, no delivery error). Positive
+// control: A's own delivery did complete (its marker file exists).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_hook_not_settled_by_old_delivery() -> TestResult {
+    let home = tmp_home()?;
+    let host = start(cfg(home.path(), "hooks-gen")?).await?;
+    let marker = home.path().join("a-done");
+    let mut a = hook("same", &["goal_step"], true);
+    a.command = format!("sleep 1.5; touch '{}'", marker.display());
+    assert_eq!(call(&host.cfg, "hook.add", |r| r.hook = Some(a)).await?.code, "ok");
+    assert_eq!(call(&host.cfg, "goal.set", |r| r.goal = Some(goal(3))).await?.code, "ok");
+    assert_eq!(call(&host.cfg, "goal.advance", |_| {}).await?.code, "ok");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut b = hook("same", &["goal_completed"], true);
+    b.command = "true".to_owned();
+    assert_eq!(call(&host.cfg, "hook.add", |r| r.hook = Some(b)).await?.code, "ok");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        if Instant::now() > deadline {
+            return Err("hook A never ran".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let st = status(&host.cfg).await?.state;
+    let kept = st.wake_hooks.iter().find(|h| h.id == "same").ok_or("replacement hook B was removed by A's delivery")?;
+    assert_eq!(kept.events.as_slice(), ["goal_completed".to_owned()]);
+    assert_eq!(kept.fired_count, 0);
+    assert!(kept.last_delivery_error.is_empty());
+    stop(host).await?;
+    Ok(())
+}
+
+// Claim: a `goal.advance` whose CheckCmd is still running when the goal is
+// replaced does not advance the new goal: the stale advance answers
+// `goal_not_active` and the replacement stays on its first step. Positive
+// control: a goal.advance on the replacement then advances it normally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_check_does_not_advance_replacement_goal() -> TestResult {
+    let home = tmp_home()?;
+    let host = start(cfg(home.path(), "check-race")?).await?;
+    let mut slow = goal(2);
+    if let Some(step) = slow.steps.make_mut().first_mut() {
+        step.check_cmd = "sleep 1.5".to_owned();
+    }
+    assert_eq!(call(&host.cfg, "goal.set", |r| r.goal = Some(slow)).await?.code, "ok");
+    let old_id = status(&host.cfg).await?.state.goal.ok_or("no goal")?.spec.id;
+    let cfg_adv = host.cfg.clone();
+    let advance = tokio::spawn(async move { call(&cfg_adv, "goal.advance", |_| {}).await.map(|r| r.code).map_err(|e| e.to_string()) });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(call(&host.cfg, "goal.set", |r| r.goal = Some(goal(2))).await?.code, "ok");
+    let replacement = status(&host.cfg).await?.state.goal.ok_or("no goal")?;
+    assert_ne!(replacement.spec.id, old_id);
+    assert_eq!(advance.await??, "goal_not_active");
+    let st = status(&host.cfg).await?.state.goal.ok_or("goal vanished")?;
+    assert_eq!(st.spec.id, replacement.spec.id);
+    assert_eq!(st.current_index, 0);
+    assert_eq!(call(&host.cfg, "goal.advance", |_| {}).await?.code, "ok");
+    assert_eq!(status(&host.cfg).await?.state.goal.ok_or("goal vanished")?.current_index, 1);
+    stop(host).await?;
+    Ok(())
+}
