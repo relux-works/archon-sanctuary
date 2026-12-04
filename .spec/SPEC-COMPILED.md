@@ -1,7 +1,7 @@
 # Haligward Sanctuary — Unified Compiled Specification
 
 - **Project ID:** `proj_pg3qxlk52nvedglyx4mlqix3di`
-- **Board Sequence (`board_seq`):** `520`
+- **Board Sequence (`board_seq`):** `526`
 - **Published Nodes:** `21` (`27` support edges)
 
 ## Table of Contents
