@@ -10,7 +10,7 @@ base64 = "0.22"
 hex = "0.4"
 sanctuary-core = { path = "../sanctuary-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 thiserror = "2"
 

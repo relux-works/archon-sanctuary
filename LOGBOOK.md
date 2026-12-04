@@ -3,6 +3,24 @@
 > Institutional memory. Concise, factual, high-signal.
 > Newest entries first. One block per insight.
 
+## 2026-12-04
+
+### 0330 — Wire/store review corrections
+- FINDING: The 0316 parity milestone covered its listed fixtures, not all Go inputs: wake strings, request dispatch and persisted-state validation had gaps.
+- FIX: `crates/sanctuary-wire/src/model.rs` retains free-form wake strings; `crates/sanctuary-store/src/session.rs` validates journal metadata and refuses unsafe destinations before the marker.
+- FIX: `crates/sanctuary-store/src/config.rs` separates home-file permissions from strict per-session privacy; empty placeholder re-exports were removed to restore workspace lint.
+- VALIDATION: Remote lint and test passed after the review fixes.
+
+### 0316 — Rust wire and durable store match the Go oracle
+- MILESTONE: `crates/sanctuary-store/tests/go_reference.rs` checks the actual Go digest function, eight SHA-256 vectors, 18 schemas, pretty protocol checkpoints, selection.env bytes, and bidirectional state persistence in Rust tempdirs via a Go compiler overlay.
+- FINDING: Go parity requires HTML/Unicode-separator escaping, nil-slice preservation, PascalCase driver fields, zero timestamps, and opaque checkpoint key/number preservation.
+- SCOPE: `sanctuary-wire`, `sanctuary-store`; no Go, core, transport, CLI, conformance, Lean, or live-session changes.
+
+### 0316 — Workspace Clippy results differ with a fresh target directory
+- ANOMALY: Required remote `rust-test lint` returned 0; a fresh-target `cargo clippy --workspace --all-targets -- -D warnings` returned 101 on five existing unused re-exports in `crates/sanctuary-core/src/lib.rs:11`.
+- VALIDATION: Targeted wire/store Clippy returned 0; required remote `rust-test test` returned 0; 17 scoped tests plus the explicit Go oracle passed.
+- STATUS: Core re-exports remain unchanged under the wire/store scope restriction; workspace lint requires independent verification after core implementation.
+
 ## 2026-11-16
 
 ### Private input custody is a two-record transaction, not a flag
