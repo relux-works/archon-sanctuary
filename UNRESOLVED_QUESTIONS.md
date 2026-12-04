@@ -66,3 +66,21 @@
   optional goals, migration,
   detector automation, process-tree confinement, service installation and other
   platform backends remain separate work; none is activated by M1.
+- **SPEC-010 core interpretations awaiting confirmation:** `crates/sanctuary-core`
+  resolves points the spec leaves open as follows (all covered by tests; the
+  Lean theorems state the resulting behaviour):
+  - Admission and every guard treat `input_state == SecurityStop` as
+    security-stopped even if `security_stopped` is still `false`.
+  - Only `reconcile_input_state` performs `Unknown -> Idle` (`set_input_state`
+    refuses `reconciliation_required`); only `reconcile_fence` opens an
+    `Unknown` fence (`release_fence` refuses), and it refuses while frozen.
+  - `hold_fence` / `mark_fence_unknown` while frozen also replace the saved
+    fence, so `unfreeze` restores the newest fence.
+  - A mailbox window with `applied_count > record_count` or
+    `record_count > max_records` is refused as `state_corrupt`.
+  - A reminder schedule must be exactly one of timed or event-triggered and use
+    defined `WAKE_*` bits; a repeatable delay-only reminder (`after_secs > 0`,
+    `every_secs == 0`) is retired after delivery; `fired_count` saturates at
+    `u32::MAX` for hooks and reminders.
+  - The core never produces `GoalState::Completed`; the final `goal_advance`
+    yields `Satisfied` with `GoalAction::CompleteGoal`.

@@ -148,6 +148,36 @@ replay. Reports and bounded fixture logs go under
 `/tmp/session-smoke-*` are removed after the run. No credentials, profiles,
 accounts or shared services are accessed.
 
+### Verified protocol core (Rust + Lean 4)
+
+`crates/sanctuary-core` is the `#![no_std]`, `#![forbid(unsafe_code)]`,
+zero-dependency session-host state machine defined by
+[SPEC-010](docs/spec/SPEC-010.md): mailbox sequence and applied-record
+compaction, fence and delivery admission, input-state and security/locked
+latches, goal chains and True Quiescence, wake hooks, reminders, and
+freeze/unfreeze. `crates/sanctuary-core-tests` holds its unit tests, proptest
+FSM invariants and the executable [CONF-006](docs/conformance/CONF-006-core-fsm.json)
+vector runner. The crate is extracted with Charon + Aeneas
+(`--no-default-features`) into `lean/SanctuaryCore/SanctuaryCore.lean`;
+`lean/SanctuaryCore/Proofs.lean` proves the ten `HS-THM-001`..`HS-THM-010`
+theorems and `lean/SanctuaryCore/CheckAxioms.lean` fails the build unless they
+use only `propext`, `Classical.choice` and `Quot.sound`.
+
+Heavy Rust and Lean builds run on a remote build host through `rust-test`
+(`rust-testing.toml`); replace `HOST` with the configured remote:
+
+```sh
+rust-test --remote HOST lint    # cargo clippy --workspace --all-targets -D warnings
+rust-test --remote HOST test    # cargo nextest run --workspace + doctests
+rust-test --remote HOST prop    # cargo test --workspace (proptest invariants)
+rust-test --remote HOST proof   # lake build + axiom gate in lean/
+scripts/verify-lean.sh          # on the build host: re-extract, hygiene grep, lake build
+```
+
+`scripts/verify-lean.sh` regenerates `lean/SanctuaryCore/SanctuaryCore.lean`;
+a clean tree must show no diff afterwards. It needs the pinned
+`nightly-2026-11-25` toolchain, Charon, Aeneas and elan (Lean 4.36.0).
+
 ## Tools
 
 | Tool | Purpose and entry point | Outputs |
@@ -171,6 +201,9 @@ accounts or shared services are accessed.
 | Cooperative stop fixtures | `CGO_ENABLED=1 GOMAXPROCS=2 GOTOOLCHAIN=local GOWORK=off go test -p 1 -race -count=1 -run 'TestCooperativeStop|TestOriginalChildSignalGuards|TestForcedStopAndReapedHandle' ./internal/runner` | Inert owned-child TERM, legacy EOF, retry, cutoff and signal-guard evidence on stdout; no native cleanup claim |
 | Runner identify qualification | `CGO_ENABLED=1 GOTOOLCHAIN=local go test -p 1 -run 'TestIdentify|TestPeerIdentity' ./internal/runner ./internal/localipc` | Strict wire, owned sockets, lifecycle/non-effect and post-reply ordering fixtures on stdout; external readers remain unqualified |
 | macOS ps | `/bin/ps -p PID -o stat=` in `TestOwnedKernelChildLifecycle` | Non-reaping state observation of the explicitly owned child; no process discovery |
+| Rust (Edition 2024) / cargo | `rust-test --remote HOST lint\|test\|prop` (see `rust-testing.toml`) | Clippy, nextest, doctest and proptest verdicts as JSON/compact reports; build output in the host's cargo target directory |
+| Charon + Aeneas | `scripts/verify-lean.sh` (`charon cargo --preset=aeneas -- --no-default-features`; `aeneas -backend lean`) | `lean/sanctuary_core.llbc` (ignored) and the generated `lean/SanctuaryCore/SanctuaryCore.lean` |
+| Lean 4.36.0 / lake | `rust-test --remote HOST proof`; `cd lean && lake build` | Kernel-checked theorems and the `CheckAxioms` gate verdict; build output in `lean/.lake/` (ignored) |
 | Git | `git rev-parse HEAD`; `git log --show-signature -1` | Revision and signature evidence on stdout |
 | Historical SH1 tools | See [archived extraction tooling](docs/sh1-gate.md) | Historical fixture/gate reports; not a prototype dependency or acceptance proof |
 
