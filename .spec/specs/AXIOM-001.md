@@ -1,7 +1,7 @@
 <!-- axiloom-spec-sync: key=AXIOM-001 type=axiom state=accepted rev_no=3 rev_id=rev_vznovwnt3eaiqbqotbc7ymx7ei -->
 
 > **Key:** `AXIOM-001` · **Type:** `axiom` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_vznovwnt3eaiqbqotbc7ymx7ei`)
-> **Supports:** [SPEC-001](./SPEC-001.md), [SPEC-003](./SPEC-003.md), [SPEC-004](./SPEC-004.md), [SPEC-005](./SPEC-005.md), [SPEC-006](./SPEC-006.md), [SPEC-007](./SPEC-007.md), [SPEC-010](./SPEC-010.md), [SPEC-011](./SPEC-011.md)
+> **Supports:** [SPEC-001](./SPEC-001.md), [SPEC-003](./SPEC-003.md), [SPEC-004](./SPEC-004.md), [SPEC-005](./SPEC-005.md), [SPEC-006](./SPEC-006.md), [SPEC-007](./SPEC-007.md), [SPEC-010](./SPEC-010.md), [SPEC-011](./SPEC-011.md), [SPEC-012](./SPEC-012.md)
 
 # AXIOM-001: Independent Session Host and Runner Process Boundary
 
