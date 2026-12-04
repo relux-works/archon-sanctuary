@@ -747,11 +747,13 @@ dependencies = [
 name = "sanctuary-store"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "nix",
  "sanctuary-core",
  "sanctuary-wire",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -766,6 +768,7 @@ dependencies = [
  "rcgen",
  "regex",
  "ring",
+ "rustix",
  "rustls",
  "sanctuary-core",
  "sanctuary-store",
@@ -794,7 +797,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.21",
 ]
 

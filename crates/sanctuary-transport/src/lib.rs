@@ -2,6 +2,25 @@
 //! Thin async transport, PTY/tmux backend, runner, UDS/TLS 1.3 control server,
 //! zero FD-leak daemonizer, and supervision runtime (`SPEC-011`).
 
+mod client;
+mod detach;
+mod host;
+mod ipc;
+mod ops;
+mod pty;
+mod runner;
+mod server;
+mod tls;
+mod tmux;
+mod unstuck;
+mod util;
+mod vt;
+
+pub use detach::mark_inherited_fds_cloexec;
+pub use ops::{build_up_start_args, resolve_runtime_provider, runtime_provider_call};
+pub use tls::{format_authorized_key, generate_identity_file};
+pub use unstuck::is_input_ready;
+
 use sanctuary_store::StoreError;
 use sanctuary_wire::{
     AttachFrame, DoctorReport, Request, Response, RunnerPlan, Selection, SessionSummary, State,
@@ -112,40 +131,49 @@ impl ControlClient {
         self.timeout
     }
 
-    pub async fn request(&self, _req: &Request) -> Result<Response, TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+    pub async fn request(&self, req: &Request) -> Result<Response, TransportError> {
+        client::request(&self.endpoint, self.timeout, req).await
     }
 
-    pub async fn raw_request(&self, _json_line: &[u8]) -> Result<Response, TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+    pub async fn raw_request(&self, json_line: &[u8]) -> Result<Response, TransportError> {
+        client::raw_request(&self.endpoint, self.timeout, json_line).await
     }
 
-    pub async fn wait(&self, _execution: &str, _timeout: Duration) -> Result<WaitResult, TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+    pub async fn wait(&self, execution: &str, timeout: Duration) -> Result<WaitResult, TransportError> {
+        client::wait(&self.endpoint, self.timeout, execution, timeout).await
     }
 
     pub async fn attach_stream(
         &self,
-        _execution: &str,
-        _rows: u16,
-        _cols: u16,
+        execution: &str,
+        rows: u16,
+        cols: u16,
     ) -> Result<(Response, AttachClientStream), TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+        let (resp, inner) =
+            client::attach(&self.endpoint, self.timeout, execution, rows, cols).await?;
+        Ok((
+            resp,
+            AttachClientStream {
+                _private: (),
+                inner,
+            },
+        ))
     }
 }
 
 /// Bidirectional NDJSON streaming `attach` client handle (`SPEC-006`).
 pub struct AttachClientStream {
     _private: (),
+    inner: client::AttachInner,
 }
 
 impl AttachClientStream {
-    pub async fn send_frame(&mut self, _frame: &AttachFrame) -> Result<(), TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+    pub async fn send_frame(&mut self, frame: &AttachFrame) -> Result<(), TransportError> {
+        client::send_frame(&mut self.inner, frame).await
     }
 
     pub async fn recv_frame(&mut self) -> Result<Option<AttachFrame>, TransportError> {
-        Err(TransportError::coded("host_unavailable", "not implemented"))
+        client::recv_frame(&mut self.inner).await
     }
 }
 
@@ -168,13 +196,13 @@ pub struct DetachReceipt {
     pub status: Response,
 }
 
-pub async fn spawn_detached(_cfg: DetachConfig) -> Result<DetachReceipt, TransportError> {
-    Err(TransportError::coded("daemon_start_failed", "not implemented"))
+pub async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, TransportError> {
+    detach::spawn_detached(cfg).await
 }
 
 /// Invoked at startup inside a detached daemon child: calls `setsid()` safely.
 pub fn prepare_detached_child_process() -> Result<(), TransportError> {
-    Ok(())
+    detach::prepare_detached_child_process()
 }
 
 /// Full configuration for `run_host` (`start` or `serve`).
@@ -214,23 +242,70 @@ pub struct HostConfig {
     pub runtime_provider: Option<String>,
 }
 
-pub async fn run_host(_cfg: HostConfig) -> Result<(), TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+impl HostConfig {
+    /// Defaults for a session under `home_dir/sessions/<execution>`:
+    /// headless `json-fixture`, in-process runner, local access, `0600` ACL.
+    pub fn for_session(home_dir: &Path, execution: &str) -> Result<Self, TransportError> {
+        let paths =
+            sanctuary_store::resolve_session_paths(Some(home_dir), execution, None, None, None)?;
+        Ok(Self {
+            execution: execution.to_owned(),
+            home_dir: paths.home_dir,
+            state_dir: paths.state_dir,
+            host_socket: paths.host_socket,
+            runner_socket: paths.runner_socket,
+            socket_acl: SocketAcl::default(),
+            adapter: "json-fixture".to_owned(),
+            mode: WireMode::Headless,
+            interactive_backend: WireInteractiveBackend::Native,
+            scrollback_lines: 50_000,
+            scroll_mode: WireScrollMode::Native,
+            detach_key: "ctrl-] d".to_owned(),
+            cmd: None,
+            tmux_session: None,
+            runner_pid: None,
+            access_mode: WireAccessMode::Local,
+            tls_listen: None,
+            unstuck_config: None,
+            notice_mode: String::new(),
+            selection: Selection {
+                vendor: "fixture".to_owned(),
+                model: "fixture-model".to_owned(),
+                reasoning: "medium".to_owned(),
+            },
+            input_state: None,
+            io_timeout: Duration::from_secs(5),
+            poll_interval: Duration::from_millis(200),
+            stop_signal: "term".to_owned(),
+            workspace: PathBuf::new(),
+            supervisor: None,
+            supervisor_socket: None,
+            auto_supervisor_hook: false,
+            fresh: false,
+            plan: None,
+            spawn_runner: true,
+            runtime_provider: None,
+        })
+    }
+}
+
+pub async fn run_host(cfg: HostConfig) -> Result<(), TransportError> {
+    server::run(cfg).await
 }
 
 pub async fn run_supervise_daemon(
-    _home_dir: PathBuf,
-    _interval: Duration,
+    home_dir: PathBuf,
+    interval: Duration,
 ) -> Result<(), TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+    ops::run_supervise_daemon(home_dir, interval).await
 }
 
 pub async fn list_sessions(
-    _home_dir: &Path,
-    _active_only: bool,
-    _timeout: Duration,
+    home_dir: &Path,
+    active_only: bool,
+    timeout: Duration,
 ) -> Result<Vec<SessionSummary>, TransportError> {
-    Ok(Vec::new())
+    ops::list_sessions(home_dir, active_only, timeout).await
 }
 
 #[derive(Clone, Debug)]
@@ -243,8 +318,8 @@ pub struct DoctorOptions {
     pub runtime_provider: Option<String>,
 }
 
-pub async fn run_doctor(_opts: DoctorOptions) -> Result<DoctorReport, TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+pub async fn run_doctor(opts: DoctorOptions) -> Result<DoctorReport, TransportError> {
+    ops::run_doctor(opts).await
 }
 
 #[derive(Clone, Debug)]
@@ -271,12 +346,12 @@ pub struct UpSeatResult {
     pub message: String,
 }
 
-pub async fn run_up(_opts: UpOptions) -> Result<Vec<UpSeatResult>, TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+pub async fn run_up(opts: UpOptions) -> Result<Vec<UpSeatResult>, TransportError> {
+    ops::run_up(opts).await
 }
 
-pub fn render_guide(_state: Option<&State>, _home_dir: &Path, _execution: &str) -> String {
-    String::new()
+pub fn render_guide(state: Option<&State>, home_dir: &Path, execution: &str) -> String {
+    ops::render_guide(state, home_dir, execution)
 }
 
 /// Auto-Unstuck rule schema (`SPEC-003`, `SPEC-004`).
@@ -305,51 +380,51 @@ pub struct UnstuckMatch {
 }
 
 pub fn builtin_unstuck_rules() -> Vec<UnstuckRule> {
-    Vec::new()
+    unstuck::builtin_rules()
 }
 
-pub fn load_unstuck_rules(_config_path: Option<&Path>) -> Result<Vec<UnstuckRule>, TransportError> {
-    Ok(builtin_unstuck_rules())
+pub fn load_unstuck_rules(config_path: Option<&Path>) -> Result<Vec<UnstuckRule>, TransportError> {
+    unstuck::load_rules(config_path)
 }
 
 pub fn add_unstuck_rule(
-    _config_path: Option<&Path>,
-    _rule: UnstuckRule,
+    config_path: Option<&Path>,
+    rule: UnstuckRule,
 ) -> Result<PathBuf, TransportError> {
-    Err(TransportError::coded("invalid_unstuck_rule", "not implemented"))
+    unstuck::add_rule(config_path, rule)
 }
 
 pub fn test_unstuck_text(
-    _config_path: Option<&Path>,
-    _harness: &str,
-    _text: &str,
+    config_path: Option<&Path>,
+    harness: &str,
+    text: &str,
 ) -> Result<Option<UnstuckMatch>, TransportError> {
-    Ok(None)
+    unstuck::test_text(config_path, harness, text)
 }
 
 pub async fn freeze_fleet(
-    _home_dir: &Path,
-    _except: &[String],
-    _reason: &str,
-    _include_tmux: bool,
-    _timeout: Duration,
+    home_dir: &Path,
+    except: &[String],
+    reason: &str,
+    include_tmux: bool,
+    timeout: Duration,
 ) -> Result<serde_json::Value, TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+    ops::freeze_fleet(home_dir, except, reason, include_tmux, timeout).await
 }
 
 pub async fn unfreeze_fleet(
-    _home_dir: &Path,
-    _except: &[String],
-    _include_tmux: bool,
-    _timeout: Duration,
+    home_dir: &Path,
+    except: &[String],
+    include_tmux: bool,
+    timeout: Duration,
 ) -> Result<serde_json::Value, TransportError> {
-    Err(TransportError::coded("host_unavailable", "not implemented"))
+    ops::unfreeze_fleet(home_dir, except, include_tmux, timeout).await
 }
 
 pub fn run_nop_runner() -> Result<(), TransportError> {
-    Ok(())
+    runner::run_nop_runner()
 }
 
-pub fn run_tmux_attach(_tmux_session: &str) -> Result<(), TransportError> {
-    Err(TransportError::coded("attach_unsupported", "not implemented"))
+pub fn run_tmux_attach(tmux_session: &str) -> Result<(), TransportError> {
+    tmux::attach(tmux_session)
 }

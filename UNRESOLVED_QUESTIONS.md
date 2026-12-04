@@ -84,3 +84,20 @@
     `u32::MAX` for hooks and reminders.
   - The core never produces `GoalState::Completed`; the final `goal_advance`
     yields `Satisfied` with `GoalAction::CompleteGoal`.
+- **`sanctuary-transport` choices awaiting confirmation:**
+  - TLS uses the rustls `ring` provider. rustls 0.23.48 deprecates that
+    provider only because it lacks hybrid post-quantum key exchange. The
+    alternative, `aws-lc-rs`, would add a C toolchain dependency.
+  - The runner answers `runner-identify-request-v1` with `unavailable`
+    (`birth_unavailable` / `child_reaped`). Safe Rust has no kernel
+    child-birth capture, so the runner fails closed rather than fabricate an
+    identity proof.
+  - Without `TIOCSCTTY` in safe Rust, the native PTY slave is not the child's
+    controlling terminal. Resize therefore also sends an explicit `SIGWINCH`
+    to the child's process group.
+  - Automatic goal continuation nudges are spaced at least 30 s apart.
+    `stop_requested` survives a restart, matching Go, so a stopped session
+    needs `--fresh`.
+  - The `tmux` backend's fail-closed path is tested. Live `tmux` delivery is
+    not exercised in automated tests, so that they never touch an operator's
+    tmux server.

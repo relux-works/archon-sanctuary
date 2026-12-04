@@ -1,0 +1,752 @@
+//! Fleet operations: `list`, `doctor`, `up`, `guide`, fleet freeze, the
+//! supervise daemon and `runtime-provider/v1` delegation.
+
+use crate::{
+    ControlClient, DoctorOptions, TransportError, UpOptions, UpSeatResult,
+    ipc::{SocketProbe, probe_socket},
+    util::{self, coded},
+};
+use sanctuary_wire::{
+    DoctorFinding, DoctorReport, DoctorSessionStatus, GoRawJson, GoSlice, LaunchSpec,
+    MAX_RUNTIME_PROVIDER_RESPONSE, Request, SessionSummary, StandaloneTmuxFreezeRecord, State,
+    WireMode,
+};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::io::AsyncReadExt;
+
+pub(crate) const DEFAULT_RUNTIME_PROVIDER: &str = "haligward-pantheon";
+
+fn status_req() -> Request {
+    Request {
+        op: "status".to_owned(),
+        ..Request::default()
+    }
+}
+
+struct SessionProbe {
+    execution: String,
+    socket_exists: bool,
+    host_alive: bool,
+    host_code: Option<String>,
+    state: Option<State>,
+    state_error: Option<&'static str>,
+}
+
+fn session_dirs(home: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(home.join("sessions")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((e.file_name().to_str()?.to_owned(), e.path())))
+        .collect();
+    out.sort();
+    out
+}
+
+async fn probe_session(execution: String, dir: PathBuf, timeout: Duration) -> SessionProbe {
+    let socket = dir.join("host.sock");
+    let socket_exists = std::fs::symlink_metadata(&socket).is_ok();
+    let (mut host_alive, mut host_code, mut live) = (false, None, None);
+    if socket_exists {
+        match ControlClient::unix(&socket, timeout).request(&status_req()).await {
+            Ok(resp) if resp.code == "ok" => {
+                host_alive = true;
+                live = Some(resp.state);
+            }
+            Ok(resp) => host_code = Some(resp.code),
+            Err(e) => host_code = Some(e.code().to_owned()),
+        }
+    }
+    let (file_state, state_error) = match std::fs::read(dir.join("state.json")) {
+        Ok(raw) => match serde_json::from_slice::<State>(&raw) {
+            Ok(s) => (Some(s), None),
+            Err(_) => (None, Some("corrupt_state_json")),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(_) => (None, Some("unreadable_state_json")),
+    };
+    SessionProbe {
+        execution,
+        socket_exists,
+        host_alive,
+        host_code,
+        state: live.or(file_state),
+        state_error,
+    }
+}
+
+fn summary(p: &SessionProbe) -> Option<SessionSummary> {
+    let s = p.state.as_ref()?;
+    Some(SessionSummary {
+        execution: p.execution.clone(),
+        adapter: s.adapter.clone(),
+        mode: s.mode.unwrap_or(WireMode::Headless),
+        interactive_backend: s.interactive_backend,
+        tmux_session: s.tmux_session.clone(),
+        input_state: s.input_state,
+        fence: s.fence,
+        epoch: s.epoch,
+        bg_children: s.background_work,
+        goal_status: s.goal.as_ref().map(|g| g.state),
+        goal_objective: s
+            .goal
+            .as_ref()
+            .map(|g| g.spec.objective.clone())
+            .unwrap_or_default(),
+        native_session: s.native_session.clone(),
+        runner_alive: util::pid_alive(s.runner_pid),
+        host_alive: p.host_alive,
+        runner_pid: s.runner_pid,
+        unstuck_count: i64::try_from(s.unstuck_events.len()).unwrap_or(i64::MAX),
+        frozen: s.frozen,
+        freeze_reason: s.freeze_reason.clone(),
+    })
+}
+
+pub(crate) async fn list_sessions(
+    home: &Path,
+    active_only: bool,
+    timeout: Duration,
+) -> Result<Vec<SessionSummary>, TransportError> {
+    let mut out = Vec::new();
+    for (execution, dir) in session_dirs(home) {
+        let probe = probe_session(execution, dir, timeout).await;
+        if active_only && !probe.host_alive {
+            continue;
+        }
+        if let Some(s) = summary(&probe) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+fn finding(code: &str, severity: &str, execution: &str, subject: &str, detail: &str, hint: &str) -> DoctorFinding {
+    DoctorFinding {
+        code: code.to_owned(),
+        severity: severity.to_owned(),
+        execution: execution.to_owned(),
+        subject: subject.to_owned(),
+        detail: detail.to_owned(),
+        hint: hint.to_owned(),
+    }
+}
+
+fn broken_symlinks(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            if std::fs::metadata(&path).is_err() {
+                out.push(path);
+            }
+        } else if kind.is_dir() && depth > 0 {
+            broken_symlinks(&path, depth - 1, out);
+        }
+    }
+}
+
+async fn socket_reachable(path: &Path) -> bool {
+    matches!(probe_socket(path).await, Ok(SocketProbe::Live))
+}
+
+pub(crate) async fn run_doctor(opts: DoctorOptions) -> Result<DoctorReport, TransportError> {
+    let timeout = if opts.timeout.is_zero() {
+        Duration::from_secs(2)
+    } else {
+        opts.timeout
+    };
+    let mut findings = Vec::new();
+    let mut sessions = Vec::new();
+    let dirs: Vec<_> = session_dirs(&opts.home_dir)
+        .into_iter()
+        .filter(|(e, _)| opts.execution.as_deref().is_none_or(|x| x == e))
+        .collect();
+    let total = dirs.len();
+    let mut active = 0;
+    for (execution, dir) in dirs {
+        let p = probe_session(execution.clone(), dir.clone(), timeout).await;
+        if p.host_alive {
+            active += 1;
+        } else if opts.active_only {
+            continue;
+        }
+        let before = findings.len();
+        if let Some(code) = p.state_error {
+            findings.push(finding(code, "error", &execution, "state.json", "state.json cannot be decoded", "inspect or restore state.json"));
+        }
+        let runner_pid = p.state.as_ref().map_or(0, |s| s.runner_pid);
+        let runner_alive = util::pid_alive(runner_pid);
+        if p.socket_exists && !p.host_alive {
+            let socket = dir.join("host.sock");
+            match probe_socket(&socket).await {
+                Ok(SocketProbe::Live) => findings.push(finding(
+                    "host_unhealthy_status",
+                    "error",
+                    &execution,
+                    "host.sock",
+                    p.host_code.as_deref().unwrap_or("status failed"),
+                    "restart the session host",
+                )),
+                _ => findings.push(finding(
+                    "stale_host_socket",
+                    "warn",
+                    &execution,
+                    "host.sock",
+                    "socket file without a live listener",
+                    "restart the session; the stale socket is reclaimed under host.lock",
+                )),
+            }
+        }
+        if !p.host_alive && runner_alive {
+            findings.push(finding(
+                "host_dead_runner_alive",
+                "error",
+                &execution,
+                &format!("pid {runner_pid}"),
+                "runner process outlived its host",
+                "restart the session to reclaim the runner",
+            ));
+        }
+        let hooks = p.state.as_ref().map(|s| s.wake_hooks.as_slice().to_vec()).unwrap_or_default();
+        for hook in &hooks {
+            if !hook.last_delivery_error.is_empty() {
+                findings.push(finding("wakehook_delivery_error", "warn", &execution, &hook.id, &hook.last_delivery_error, "check the hook target"));
+            }
+            if hook.target_execution.is_empty() && hook.target_socket.is_empty() {
+                continue;
+            }
+            let mut candidates = Vec::new();
+            if !hook.target_socket.is_empty() {
+                candidates.push(PathBuf::from(&hook.target_socket));
+            } else {
+                let local = opts.home_dir.join("sessions").join(&hook.target_execution);
+                if !local.is_dir()
+                    && sanctuary_store::shared_run_socket_path(&hook.target_execution)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|p| !p.exists())
+                {
+                    findings.push(finding("wakehook_missing_target", "warn", &execution, &hook.id, &hook.target_execution, "register or remove the hook"));
+                    continue;
+                }
+                candidates.push(local.join("host.sock"));
+                if let Ok(Some(shared)) = sanctuary_store::shared_run_socket_path(&hook.target_execution) {
+                    candidates.push(shared);
+                }
+            }
+            let mut reachable = false;
+            for c in &candidates {
+                if socket_reachable(c).await {
+                    reachable = true;
+                    break;
+                }
+            }
+            if !reachable {
+                findings.push(finding("wakehook_target_unreachable", "warn", &execution, &hook.id, &candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", "), "start the target session"));
+            }
+        }
+        let mut broken = Vec::new();
+        broken_symlinks(&dir, 3, &mut broken);
+        for link in &broken {
+            findings.push(finding("broken_symlink", "warn", &execution, &link.display().to_string(), "symlink target missing", "remove the dangling link"));
+        }
+        sessions.push(DoctorSessionStatus {
+            execution: execution.clone(),
+            host_socket_exists: p.socket_exists,
+            host_alive: p.host_alive,
+            runner_alive,
+            runner_pid,
+            wake_hook_count: i64::try_from(hooks.len()).unwrap_or(i64::MAX),
+            broken_symlinks: i64::try_from(broken.len()).unwrap_or(i64::MAX),
+            finding_count: i64::try_from(findings.len() - before).unwrap_or(i64::MAX),
+        });
+    }
+    let clis = if opts.check_clis {
+        let provider = resolve_runtime_provider(opts.runtime_provider.as_deref());
+        let found = which(&provider).is_some();
+        GoRawJson::new(serde_json::json!({ "runtime_provider": provider, "found": found }).to_string()).ok()
+    } else {
+        None
+    };
+    let error_count = findings.iter().filter(|f| f.severity == "error").count();
+    let warn_count = findings.iter().filter(|f| f.severity == "warn").count();
+    Ok(DoctorReport {
+        home_dir: opts.home_dir.display().to_string(),
+        checked_at: util::now_rfc3339(),
+        sessions_total: i64::try_from(total).unwrap_or(i64::MAX),
+        active_sessions: active,
+        healthy: error_count == 0,
+        error_count: i64::try_from(error_count).unwrap_or(i64::MAX),
+        warn_count: i64::try_from(warn_count).unwrap_or(i64::MAX),
+        findings: GoSlice::from(findings),
+        sessions: GoSlice::from(sessions),
+        clis,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// runtime-provider/v1
+// ---------------------------------------------------------------------------
+
+fn which(binary: &str) -> Option<PathBuf> {
+    if binary.contains('/') {
+        let p = PathBuf::from(binary);
+        return p.is_file().then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(binary))
+        .find(|p| p.is_file())
+}
+
+/// `HALIGWARD_RUNTIME_PROVIDER` > configured value > `haligward-pantheon`.
+pub fn resolve_runtime_provider(configured: Option<&str>) -> String {
+    std::env::var("HALIGWARD_RUNTIME_PROVIDER")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| configured.map(str::to_owned).filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| DEFAULT_RUNTIME_PROVIDER.to_owned())
+        .trim()
+        .to_owned()
+}
+
+fn shell_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-+@:=,".contains(c))
+}
+
+/// Invokes `<provider> <args...>` with zero shell interpolation; the JSON
+/// response is capped at 256 KiB (`runtime-provider/v1`).
+pub async fn runtime_provider_call(
+    provider: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<serde_json::Value, TransportError> {
+    let binary = which(provider).ok_or_else(|| coded("runtime_provider_unavailable"))?;
+    let mut child = tokio::process::Command::new(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| coded("runtime_provider_unavailable"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| coded("runtime_provider_unavailable"))?;
+    let run = async {
+        let mut buf = Vec::new();
+        let cap = u64::try_from(MAX_RUNTIME_PROVIDER_RESPONSE + 1).unwrap_or(u64::MAX);
+        (&mut stdout).take(cap).read_to_end(&mut buf).await?;
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((buf, status))
+    };
+    let (buf, status) = tokio::time::timeout(timeout, run)
+        .await
+        .map_err(|_| coded("runtime_provider_failed"))?
+        .map_err(|_| coded("runtime_provider_failed"))?;
+    if buf.len() > MAX_RUNTIME_PROVIDER_RESPONSE {
+        return Err(coded("runtime_provider_invalid_response"));
+    }
+    if !status.success() {
+        return Err(coded("runtime_provider_failed"));
+    }
+    serde_json::from_slice(&buf).map_err(|_| coded("runtime_provider_invalid_response"))
+}
+
+// ---------------------------------------------------------------------------
+// up
+// ---------------------------------------------------------------------------
+
+/// Start arguments for one seat (Go `BuildUpStartArgs` parity).
+pub fn build_up_start_args(home: &Path, provider: &str, spec: &LaunchSpec, backend: &str) -> Vec<String> {
+    let home = home.display().to_string();
+    let mut args: Vec<String> = Vec::new();
+    if backend == "tmux" {
+        args.extend(
+            [
+                "serve", "--detach", "--home", &home, "--execution", &spec.seat, "--mode",
+                "interactive", "--interactive-backend", "tmux", "--adapter", "json-fixture",
+                "--input-state", "idle", "--tmux-session", &spec.seat,
+            ]
+            .map(str::to_owned),
+        );
+    } else {
+        args.extend(
+            [
+                "start", "--detach", "--home", &home, "--execution", &spec.seat, "--mode",
+                "interactive", "--interactive-backend", "native",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    if !spec.cwd.is_empty() {
+        args.extend(["--workspace".to_owned(), spec.cwd.clone()]);
+    }
+    let sup = spec.supervisor.trim();
+    if sup.is_empty() {
+        args.extend(["--supervisor", "", "--auto-supervisor-hook=false"].map(str::to_owned));
+    } else {
+        args.extend(["--supervisor".to_owned(), sup.to_owned(), "--auto-supervisor-hook=true".to_owned()]);
+    }
+    if backend != "tmux" {
+        args.extend(["--cmd".to_owned(), format!("{provider} up {} --once", spec.seat)]);
+    }
+    args
+}
+
+fn result(seat: &str, action: &str, ok: bool, code: &str, message: impl Into<String>) -> UpSeatResult {
+    UpSeatResult {
+        seat: seat.to_owned(),
+        action: action.to_owned(),
+        ok,
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
+pub(crate) async fn run_up(opts: UpOptions) -> Result<Vec<UpSeatResult>, TransportError> {
+    let tag = opts.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if !opts.seats.is_empty() && (opts.all || tag.is_some()) {
+        return Err(TransportError::coded("invalid_request", "cannot combine a seat name with --all or --tag"));
+    }
+    if opts.seats.is_empty() && !opts.all && tag.is_none() {
+        return Err(TransportError::coded("invalid_request", "specify <seat>, --all, or --tag <tag>"));
+    }
+    let provider = resolve_runtime_provider(opts.runtime_provider.as_deref());
+    if !shell_safe(&provider) {
+        return Err(coded("runtime_provider_unavailable"));
+    }
+    let timeout = if opts.timeout.is_zero() {
+        Duration::from_millis(500)
+    } else {
+        opts.timeout
+    };
+    let names: Vec<String> = if opts.seats.is_empty() {
+        session_dirs(&opts.home_dir).into_iter().map(|(n, _)| n).collect()
+    } else {
+        opts.seats.clone()
+    };
+    let explicit = !opts.seats.is_empty();
+    let mut out = Vec::new();
+    for name in names {
+        let paths = sanctuary_store::resolve_session_paths(Some(&opts.home_dir), &name, None, None, None)?;
+        let spec_path = paths.session_dir.join("launch.json");
+        let raw = match std::fs::read(&spec_path) {
+            Ok(raw) if raw.len() <= MAX_RUNTIME_PROVIDER_RESPONSE => raw,
+            Ok(_) => {
+                out.push(result(&name, "error", false, "invalid_seat_launch_spec", "launch.json too large"));
+                continue;
+            }
+            Err(_) if !explicit => continue,
+            Err(_) => {
+                out.push(result(&name, "error", false, "seat_launch_spec_not_found", spec_path.display().to_string()));
+                continue;
+            }
+        };
+        let spec: LaunchSpec = match serde_json::from_slice(&raw) {
+            Ok(s) => s,
+            Err(e) => {
+                out.push(result(&name, "error", false, "invalid_seat_launch_spec", e.to_string()));
+                continue;
+            }
+        };
+        if spec.seat != name || !shell_safe(&spec.seat) {
+            out.push(result(&name, "error", false, "invalid_seat_launch_spec", "seat does not match directory"));
+            continue;
+        }
+        if tag.is_some_and(|t| !spec.tags.iter().any(|x| x == t)) {
+            continue;
+        }
+        let backend = opts
+            .backend
+            .map(|b| b.as_str().to_owned())
+            .or_else(|| (!spec.backend.is_empty()).then(|| spec.backend.clone()))
+            .unwrap_or_else(|| "native".to_owned());
+        if !matches!(backend.as_str(), "native" | "tmux") {
+            out.push(result(&name, "error", false, "invalid_interactive_backend", backend));
+            continue;
+        }
+        let client = ControlClient::unix(&paths.host_socket, timeout);
+        let live = match client.request(&status_req()).await {
+            Ok(r) if r.code == "ok" => Some(r.state),
+            _ => None,
+        };
+        let args = build_up_start_args(&opts.home_dir, &provider, &spec, &backend);
+        if live.is_some() && !opts.restart {
+            out.push(result(&name, "already_running", true, "", ""));
+            continue;
+        }
+        if opts.dry_run {
+            out.push(result(&name, "dry_run", true, "", args.join(" ")));
+            continue;
+        }
+        if let Some(state) = live {
+            let stop = Request {
+                op: "stop".to_owned(),
+                execution: state.execution.clone(),
+                epoch: state.epoch,
+                ..Request::default()
+            };
+            let _ = ControlClient::unix(&paths.host_socket, Duration::from_secs(10)).request(&stop).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while paths.host_socket.exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let exe = match std::env::var_os("HALIGWARD_SANCTUARY_BIN") {
+            Some(p) => PathBuf::from(p),
+            None => std::env::current_exe()?,
+        };
+        let status = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(exe)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await;
+        let action = if opts.restart { "restarted" } else { "started" };
+        match status {
+            Ok(Ok(s)) if s.success() => out.push(result(&name, action, true, "", "")),
+            Ok(Ok(s)) => out.push(result(&name, action, false, "daemon_start_failed", s.to_string())),
+            _ => out.push(result(&name, action, false, "daemon_start_failed", "start did not complete")),
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// guide
+// ---------------------------------------------------------------------------
+
+pub(crate) fn render_guide(state: Option<&State>, home: &Path, execution: &str) -> String {
+    let mut b = String::new();
+    b.push_str(&format!("# Sanctuary Session Guide: `{execution}`\n\n"));
+    b.push_str(&format!("- **Home**: `{}`\n", home.display()));
+    let Some(s) = state else {
+        b.push_str("- **Status**: no live host or state for this execution.\n\n");
+        b.push_str("Start it with `haligward-sanctuary start --execution <id>`.\n");
+        return b;
+    };
+    let f = s.features.clone().unwrap_or_default();
+    let opt = |v: Option<String>| v.unwrap_or_else(|| "unknown".to_owned());
+    b.push_str(&format!(
+        "- **Mode**: `{}` | **Access**: `{}` | **Epoch**: `{}` | **Sequence**: `{}`\n",
+        opt(s.mode.map(|m| m.to_string())),
+        opt(s.access_mode.map(|m| m.to_string())),
+        s.epoch,
+        s.sequence
+    ));
+    b.push_str(&format!(
+        "- **Fence**: `{}` | **Input**: `{}` | **Frozen**: `{}`\n",
+        opt(s.fence.map(|m| m.to_string())),
+        opt(s.input_state.map(|m| m.to_string())),
+        s.frozen
+    ));
+    b.push_str(&format!(
+        "- **Selection**: `{}/{}/{}`\n",
+        s.selection.vendor, s.selection.model, s.selection.reasoning
+    ));
+    b.push_str(&format!(
+        "- **WakeHooks**: `{}` (registered: {}) | **Reminders**: `{}` (active: {}) | **ModelSwitch**: `{}` | **Pending Interactive Queue**: `{}` | **Wait Subscribers**: `{}`\n",
+        f.wake_hooks,
+        s.wake_hooks.len(),
+        f.reminders,
+        s.reminders.len(),
+        f.model_switch,
+        s.pending_interactive.len(),
+        s.wait_subscribers
+    ));
+    if let Some(goal) = &s.goal {
+        b.push_str(&format!(
+            "- **Goal**: `{}` step {}/{}: {}\n",
+            goal.state,
+            goal.current_index + 1,
+            goal.steps.len(),
+            goal.spec.objective
+        ));
+    }
+    b.push_str("\n## Delivery\n\n");
+    b.push_str("- Tier-1: `haligward-sanctuary wait` receives queued prompts and must ACK them.\n");
+    b.push_str("- Tier-2: in `interactive` mode, reminders, WakeHooks and nudges wait in `PendingInteractive` until the input box is empty.\n");
+    b.push_str("- Headless: notices are delivered through the runner in monotonic sequence order.\n");
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Fleet freeze / supervise
+// ---------------------------------------------------------------------------
+
+async fn fleet_op(
+    home: &Path,
+    except: &[String],
+    op: &str,
+    reason: &str,
+    timeout: Duration,
+) -> serde_json::Value {
+    let mut done = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+    for (execution, dir) in session_dirs(home) {
+        if except.iter().any(|e| e == &execution) {
+            skipped.push(execution);
+            continue;
+        }
+        let client = ControlClient::unix(dir.join("host.sock"), timeout);
+        let state = match client.request(&status_req()).await {
+            Ok(r) if r.code == "ok" => r.state,
+            _ => {
+                skipped.push(execution);
+                continue;
+            }
+        };
+        let req = Request {
+            op: op.to_owned(),
+            execution: state.execution.clone(),
+            epoch: state.epoch,
+            reason: reason.to_owned(),
+            ..Request::default()
+        };
+        match client.request(&req).await {
+            Ok(r) if r.code == "ok" => done.push(execution),
+            Ok(r) => failed.push(serde_json::json!({"execution": execution, "code": r.code})),
+            Err(e) => failed.push(serde_json::json!({"execution": execution, "code": e.code()})),
+        }
+    }
+    serde_json::json!({ "op": op, "done": done, "skipped": skipped, "failed": failed })
+}
+
+async fn tmux_panes() -> Vec<(String, i64)> {
+    let Ok(bin) = crate::tmux::tmux_binary() else {
+        return Vec::new();
+    };
+    let Ok(out) = tokio::process::Command::new(bin)
+        .args(["list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((s.to_owned(), p.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+fn signal(pid: i64, sig: nix::sys::signal::Signal) {
+    let me = i64::from(std::process::id());
+    if pid <= 1 || pid == me {
+        return;
+    }
+    if let Ok(raw) = i32::try_from(pid) {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), sig);
+    }
+}
+
+pub(crate) async fn freeze_fleet(
+    home: &Path,
+    except: &[String],
+    reason: &str,
+    include_tmux: bool,
+    timeout: Duration,
+) -> Result<serde_json::Value, TransportError> {
+    let mut report = fleet_op(home, except, "freeze", reason, timeout).await;
+    if include_tmux {
+        let managed: Vec<String> = list_sessions(home, false, timeout)
+            .await?
+            .into_iter()
+            .map(|s| s.tmux_session)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut records = sanctuary_store::load_frozen_tmux(home)?;
+        for (session, pane) in tmux_panes().await {
+            if managed.contains(&session) || except.contains(&session) {
+                continue;
+            }
+            let mut pids = vec![pane];
+            pids.extend(util::descendant_pids(pane).await);
+            for pid in &pids {
+                signal(*pid, nix::sys::signal::Signal::SIGSTOP);
+            }
+            records.make_mut().push(StandaloneTmuxFreezeRecord {
+                session,
+                pane_pid: pane,
+                pids: GoSlice::from(pids),
+                frozen_at: util::now_rfc3339(),
+                reason: reason.to_owned(),
+            });
+        }
+        sanctuary_store::save_frozen_tmux(home, &records)?;
+        report["tmux_frozen"] = serde_json::json!(records.len());
+    }
+    Ok(report)
+}
+
+pub(crate) async fn unfreeze_fleet(
+    home: &Path,
+    except: &[String],
+    include_tmux: bool,
+    timeout: Duration,
+) -> Result<serde_json::Value, TransportError> {
+    let mut report = fleet_op(home, except, "unfreeze", "", timeout).await;
+    if include_tmux {
+        let records = sanctuary_store::load_frozen_tmux(home)?;
+        for record in records.iter() {
+            for pid in record.pids.iter() {
+                if util::pid_alive(*pid) {
+                    signal(*pid, nix::sys::signal::Signal::SIGCONT);
+                }
+            }
+        }
+        sanctuary_store::remove_frozen_tmux(home)?;
+        report["tmux_unfrozen"] = serde_json::json!(records.len());
+    }
+    Ok(report)
+}
+
+/// Periodically pings `goal.status` on every live host until SIGINT/SIGTERM.
+pub(crate) async fn run_supervise_daemon(home: PathBuf, interval: Duration) -> Result<(), TransportError> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let interval = if interval.is_zero() {
+        Duration::from_millis(500)
+    } else {
+        interval
+    };
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    loop {
+        tokio::select! {
+            _ = term.recv() => return Ok(()),
+            _ = int.recv() => return Ok(()),
+            () = tokio::time::sleep(interval) => {}
+        }
+        for s in list_sessions(&home, true, Duration::from_millis(200)).await? {
+            let socket = home.join("sessions").join(&s.execution).join("host.sock");
+            let req = Request {
+                op: "goal.status".to_owned(),
+                ..Request::default()
+            };
+            let _ = ControlClient::unix(socket, Duration::from_millis(200)).request(&req).await;
+        }
+    }
+}

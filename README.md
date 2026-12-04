@@ -163,6 +163,29 @@ vector runner. The crate is extracted with Charon + Aeneas
 theorems and `lean/SanctuaryCore/CheckAxioms.lean` fails the build unless they
 use only `propext`, `Classical.choice` and `Quot.sound`.
 
+### Rust transport shell (`sanctuary-transport`)
+
+`crates/sanctuary-transport` is the async host runtime defined by
+[SPEC-011](docs/spec/SPEC-011.md). It provides:
+
+- the `host.sock` control server: 64 KiB NDJSON frames, strict request
+  decoding, the closed 26-op dispatch, a 32-slot RPC semaphore, two-phase
+  `wait` and `attach`, `0600`/`0660` peer ACLs, and optional TLS 1.3 mutual
+  Ed25519 transport in `remote` access mode;
+- the in-process or child runner, with monotonic `u64` write sequences and a
+  256-receipt window;
+- the native PTY and `tmux` backends;
+- WakeHooks, reminders, goal chains, freeze/unfreeze and Auto-Unstuck. Every
+  state transition branches on a `sanctuary-core` verdict and is persisted
+  through `sanctuary-store`;
+- `--detach` daemonization with no file-descriptor leaks, `list`, `doctor`,
+  `up` and `runtime-provider/v1` delegation.
+
+Its integration tests (`crates/sanctuary-transport/tests/`) run only inside
+fresh `/tmp/sanctuary-test-*` homes. They drive real hosts in-process or
+through the test-only `sanctuary-transport-fixture` binary, which is never
+shipped.
+
 Heavy Rust and Lean builds run on a remote build host through `rust-test`
 (`rust-testing.toml`); replace `HOST` with the configured remote:
 
@@ -171,6 +194,7 @@ rust-test --remote HOST lint    # cargo clippy --workspace --all-targets -D warn
 rust-test --remote HOST test    # cargo nextest run --workspace + doctests
 rust-test --remote HOST prop    # cargo test --workspace (proptest invariants)
 rust-test --remote HOST proof   # lake build + axiom gate in lean/
+rust-test --remote HOST security  # cargo audit + cargo deny check
 scripts/verify-lean.sh          # on the build host: re-extract, hygiene grep, lake build
 ```
 
