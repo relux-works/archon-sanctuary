@@ -118,6 +118,7 @@ pub(crate) struct Inner {
     background: i64,
     idle_since: Option<Instant>,
     last_nudge: Option<Instant>,
+    runner_writes: i64,
     check_running: bool,
     check_result: Option<(GoalTag, bool, String)>,
     pub attach_active: bool,
@@ -925,6 +926,10 @@ impl Host {
         if resp.code != "written" {
             return Err(TransportError::coded("runner_write_failed", resp.code));
         }
+        {
+            let mut inner = self.lock();
+            inner.runner_writes = inner.runner_writes.max(resp.writes);
+        }
         let deadline = Instant::now() + self.cfg.io_timeout.max(Duration::from_secs(5)) * 3;
         loop {
             let mut read = runner_req("read", &self.cfg.execution, link.epoch);
@@ -1014,12 +1019,25 @@ impl Host {
         prompt: &str,
         urgent: bool,
     ) -> Result<(), TransportError> {
+        self.enqueue_interactive_with_id(None, source, prompt, urgent)
+    }
+
+    pub(crate) fn enqueue_interactive_with_id(
+        &self,
+        explicit_id: Option<&str>,
+        source: &str,
+        prompt: &str,
+        urgent: bool,
+    ) -> Result<(), TransportError> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
             return Err(coded("empty_prompt"));
         }
+        let id = explicit_id
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| format!("iq-{}", util::now_nanos()), str::to_owned);
         let item = InteractiveQueueItem {
-            id: format!("iq-{}", util::now_nanos()),
+            id,
             source: source.to_owned(),
             prompt: prompt.to_owned(),
             created_at: util::now_rfc3339(),
@@ -1223,7 +1241,12 @@ impl Host {
             } else {
                 notice.prompt.clone()
             };
-            self.enqueue_interactive(&format!("enqueue:{}", notice.id), &prompt, notice.urgent)?;
+            self.enqueue_interactive_with_id(
+                Some(&notice.id),
+                "enqueue",
+                &prompt,
+                notice.urgent,
+            )?;
             return Ok(Vec::new());
         }
         let mut interrupted = Vec::new();
@@ -1287,6 +1310,7 @@ impl Host {
             offset: end,
             base_offset: base,
             at_tail: true,
+            writes: inner.runner_writes,
             ..RunnerResponse::default()
         }
     }
@@ -1340,14 +1364,14 @@ impl Host {
             return Err(coded("goal_chain_disabled"));
         }
         let status = build_goal(goal, is_self)?;
-        let prompt = step_prompt(&status);
         self.commit(|inner, s| {
             inner.check_result = None;
             inner.last_nudge = None;
             s.goal = Some(status.clone());
             Ok(())
         })?;
-        self.route("goal", internal_notice("goal", &prompt), false)
+        self.wake.notify_one();
+        Ok(())
     }
 
     pub(crate) fn op_goal_clear(&self, req: &Request) -> Result<(), TransportError> {

@@ -37,6 +37,7 @@ pub struct Record {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub version: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]

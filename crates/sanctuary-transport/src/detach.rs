@@ -8,9 +8,9 @@ use crate::{
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use sanctuary_wire::Request;
 use std::{
-    fs::OpenOptions,
+    fs::{DirBuilder, OpenOptions},
     io::Write,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -83,7 +83,16 @@ pub(crate) async fn spawn_detached(cfg: DetachConfig) -> Result<DetachReceipt, T
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .ok_or_else(|| TransportError::coded("daemon_start_failed", "invalid log path"))?;
-    std::fs::create_dir_all(&log_dir)?;
+    if !log_dir.exists() {
+        if let Some(parent) = log_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        match DirBuilder::new().mode(0o700).create(&log_dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     // An already-live listener would answer the readiness probe on behalf of
     // an unrelated daemon; refuse before spawning anything (HS-RSHELL-006).
     if ipc::probe_socket(&cfg.socket_path).await.ok() == Some(SocketProbe::Live) {

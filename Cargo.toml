@@ -23,3 +23,7 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

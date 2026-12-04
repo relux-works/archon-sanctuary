@@ -666,11 +666,21 @@ pub(super) fn interop(rust: &Path, go: &Path) -> Result<()> {
             })?;
             Ok(())
         })?;
-        interactive.stop()?;
+        if server == rust {
+            interactive.stop()?;
+        } else {
+            // Go's legacy native PTY stop RPC returns ok without reaping the
+            // PTY child (the scar fixed by HS-RSHELL-007); verify ok and reap.
+            let stopped = interactive.request(json!({"op":"stop"}))?;
+            ensure!(stopped["code"] == "ok", "go native stop returned {stopped}");
+            interactive.crash();
+        }
     }
-    for (writer, reader) in [(go, rust), (rust, go)] {
+    // 1) Go writes state.json -> crash -> Rust reclaims stale sockets & dead
+    // runner, verifies Go digests, bumps epoch, preserves state, and applies #2.
+    {
         let fixture = Fixture::new()?;
-        let mut first = Daemon::start(&fixture, writer, "handoff", &[])?;
+        let mut first = Daemon::start(&fixture, go, "handoff", &[])?;
         first.enqueue("handoff-notice", false)?;
         applied(&first, 1)?;
         add_retained(&first)?;
@@ -683,11 +693,65 @@ pub(super) fn interop(rust: &Path, go: &Path) -> Result<()> {
             "disk epoch mismatch"
         );
         drop(persisted);
-        let mut second = Daemon::start(&fixture, reader, "handoff", &[])?;
+        let mut second = Daemon::start(&fixture, rust, "handoff", &[])?;
         continuity(&before, &second.status()?)?;
         second.enqueue("post-handoff", false)?;
         applied(&second, 2)?;
         second.stop()?;
+    }
+    // 2) Rust writes state.json -> Go `list` & `doctor --json` decode Rust's
+    // state.json with zero corrupt_state_json findings and matching fields.
+    // (Go `start` cannot reclaim a dead runner_instance or stale socket.)
+    {
+        let fixture = Fixture::new()?;
+        let mut first = Daemon::start(&fixture, rust, "handoff", &[])?;
+        first.enqueue("handoff-notice", false)?;
+        applied(&first, 1)?;
+        add_retained(&first)?;
+        let before = first.status()?;
+        first.crash();
+        for name in ["host.sock", "runner.sock"] {
+            let _ = fs::remove_file(first.state.join(name));
+        }
+        let listed = fixture
+            .execute(
+                go,
+                &["list".into(), "--home".into(), path(&fixture.home)],
+                SHORT,
+            )?
+            .json()?;
+        let summary = listed
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["execution"] == "handoff"))
+            .context("Go list omitted Rust handoff session")?;
+        ensure!(
+            summary["epoch"] == before["state"]["epoch"]
+                && summary["fence"] == "open"
+                && summary["input_state"] == "idle"
+                && summary["goal_status"] == "active",
+            "Go list disagreed with Rust state.json: {summary}"
+        );
+        let doc = fixture.execute(
+            go,
+            &[
+                "doctor".into(),
+                "--home".into(),
+                path(&fixture.home),
+                "--execution=handoff".into(),
+                "--check-clis=false".into(),
+                "--json".into(),
+            ],
+            SHORT,
+        )?;
+        let report: Value =
+            serde_json::from_slice(&doc.stdout).context("Go doctor stdout is not JSON")?;
+        let corrupt = report["findings"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|f| f["code"] == "corrupt_state_json"));
+        ensure!(
+            !corrupt,
+            "Go doctor reported corrupt_state_json on Rust state.json: {report}"
+        );
     }
     Ok(())
 }

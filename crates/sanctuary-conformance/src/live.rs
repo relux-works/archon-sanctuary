@@ -72,6 +72,17 @@ impl Fixture {
     }
     pub fn host_args(&self, binary: &Path, execution: &str, extra: &[&str]) -> Result<Vec<String>> {
         let (state, socket) = self.paths(execution);
+        // Go `start` requires an existing 0700 session directory when explicit
+        // --socket/--runner/--state flags are all supplied.
+        let sessions = self.home.join("sessions");
+        if !sessions.exists() {
+            fs::create_dir(&sessions)?;
+            fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700))?;
+        }
+        if !state.exists() {
+            fs::create_dir(&state)?;
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
+        }
         let plan = self.plan(binary, execution)?;
         let mut args = vec![
             "start".into(),
