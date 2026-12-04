@@ -1,0 +1,4 @@
+# All workspace tests, including inherited tempfile::tempdir() fixtures, stay
+# under /tmp on macOS as well as Linux. No operator Sanctuary home is involved.
+[env]
+TMPDIR = { value = "/tmp", force = true }

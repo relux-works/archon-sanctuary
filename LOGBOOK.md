@@ -5,6 +5,17 @@
 
 ## 2026-12-04
 
+### 0423 — Rust CLI and conformance harness verification
+- MILESTONE: `crates/sanctuary-cli/` implements the requested command/flag surface, native terminal filters, and pinned transport/store integration; `crates/sanctuary-conformance/` implements vector execution, isolated bidirectional process fixtures, and Go/Rust benchmark reporting.
+- VALIDATION: `rust-test --remote work-mac lint`, `test`, and `security` each exited 0. Executable conformance: CORE-V01..V18 and SHELL-V01..V02 passed; eight process vectors explicitly skipped with backend tags.
+- LIMIT: Transport remains stubbed in this worktree. Live SHELL-V03..V10 and benchmark measurements require the merged binaries and were not run.
+- SCOPE: CLI/conformance, lockfile reconciliation, and `.cargo/config.toml` forcing test TMPDIR to `/tmp`; protected Rust crates, Go, Lean, and live operator sessions unchanged.
+
+### 0417 — Darwin terminal restoration sets PENDIN
+- FINDING: Restoring saved canonical termios on a newly allocated macOS PTY sets the kernel PENDIN bit; all input/output/control flags, control characters, and speeds otherwise match the saved values.
+- FIX: `crates/sanctuary-cli/src/terminal.rs` tests RAII restoration on an error path, comparing every saved setting while excluding only PENDIN from local flags.
+- SCOPE: Newly allocated test PTY; no operator terminal or live Sanctuary session touched.
+
 ### 0330 — Wire/store review corrections
 - FINDING: The 0316 parity milestone covered its listed fixtures, not all Go inputs: wake strings, request dispatch and persisted-state validation had gaps.
 - FIX: `crates/sanctuary-wire/src/model.rs` retains free-form wake strings; `crates/sanctuary-store/src/session.rs` validates journal metadata and refuses unsafe destinations before the marker.

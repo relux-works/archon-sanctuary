@@ -541,7 +541,11 @@ pub(crate) fn render_guide(state: Option<&State>, home: &Path, execution: &str) 
     b.push_str(&format!("- **Home**: `{}`\n", home.display()));
     let Some(s) = state else {
         b.push_str("- **Status**: no live host or state for this execution.\n\n");
-        b.push_str("Start it with `haligward-sanctuary start --execution <id>`.\n");
+        b.push_str("Start it with `haligward-sanctuary start --execution <id>`.\n\n");
+        b.push_str("## Delivery\n\n");
+        b.push_str("- Tier 1: `haligward-sanctuary wait` receives queued prompts out-of-band over `host.sock` with atomic ACK.\n");
+        b.push_str("- Tier 2: in `interactive` mode, reminders, WakeHooks and nudges wait in `PendingInteractive` until the input box is empty.\n");
+        b.push_str("- Preemption: `haligward-sanctuary enqueue --urgent [--interrupt]` prioritizes urgent notices.\n");
         return b;
     };
     let f = s.features.clone().unwrap_or_default();
@@ -583,8 +587,9 @@ pub(crate) fn render_guide(state: Option<&State>, home: &Path, execution: &str) 
         ));
     }
     b.push_str("\n## Delivery\n\n");
-    b.push_str("- Tier-1: `haligward-sanctuary wait` receives queued prompts and must ACK them.\n");
-    b.push_str("- Tier-2: in `interactive` mode, reminders, WakeHooks and nudges wait in `PendingInteractive` until the input box is empty.\n");
+    b.push_str("- Tier 1: `haligward-sanctuary wait` receives queued prompts out-of-band over `host.sock` and must ACK them.\n");
+    b.push_str("- Tier 2: in `interactive` mode, reminders, WakeHooks and nudges wait in `PendingInteractive` until the input box is empty.\n");
+    b.push_str("- Preemption: `haligward-sanctuary enqueue --urgent [--interrupt]` prioritizes urgent notices.\n");
     b.push_str("- Headless: notices are delivered through the runner in monotonic sequence order.\n");
     b
 }

@@ -697,11 +697,8 @@ dependencies = [
 name = "sanctuary-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "base64",
- "hex",
  "nix",
- "ring",
+ "rustix",
  "sanctuary-core",
  "sanctuary-store",
  "sanctuary-transport",
@@ -709,9 +706,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "time",
  "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -719,14 +714,17 @@ name = "sanctuary-conformance"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hex",
+ "nix",
+ "rcgen",
+ "rustls",
  "sanctuary-core",
  "sanctuary-store",
- "sanctuary-transport",
  "sanctuary-wire",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
