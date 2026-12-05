@@ -36,10 +36,15 @@ func TestHaligwardDefaultHomeDirPrecedence(t *testing.T) {
 
 	fresh := filepath.Join(home, ".haligward", "sanctuary")
 	archon := filepath.Join(home, ".archon", "sanctuary")
+	curator := filepath.Join(home, ".curator", "session-host")
 	expect(fresh)
 	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
 		t.Fatalf("resolution must not create the home, stat err=%v", err)
 	}
+	if err := os.MkdirAll(curator, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expect(curator)
 	if err := os.MkdirAll(archon, 0700); err != nil {
 		t.Fatal(err)
 	}

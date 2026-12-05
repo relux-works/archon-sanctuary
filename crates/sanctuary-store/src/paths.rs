@@ -39,10 +39,18 @@ pub fn default_home_dir_with(
     let home = PathBuf::from(home);
     let haligward = home.join(".haligward/sanctuary");
     let archon = home.join(".archon/sanctuary");
-    if haligward.exists() || !archon.exists() {
+    let curator = home.join(".curator/session-host");
+    // First existing directory wins; legacy locations keep priority so no
+    // existing installation moves. With none present, the historical default
+    // is kept for backward compatibility.
+    if haligward.exists() {
         haligward
-    } else {
+    } else if archon.exists() {
         archon
+    } else if curator.exists() {
+        curator
+    } else {
+        haligward
     }
 }
 

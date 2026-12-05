@@ -444,6 +444,89 @@ fn paths_home_precedence_and_shared_socket_fallback() -> TestResult {
     Ok(())
 }
 
+// Claim: a neutral deployment with zero HALIGWARD_*/ARCHON_* variables resolves
+// its home from CURATOR_SESSION_HOST_HOME, ignores blank values, and never
+// touches the filesystem when the override is set. Limit: pure resolution only.
+#[test]
+fn curator_session_host_home_override_needs_no_legacy_env() -> TestResult {
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path();
+    let neutral = home.join("neutral-home");
+    let environment = |key: &str| match key {
+        "HOME" => Some(home.as_os_str().to_owned()),
+        "CURATOR_SESSION_HOST_HOME" => Some(neutral.as_os_str().to_owned()),
+        _ => None,
+    };
+    assert_eq!(default_home_dir_with(environment, home), neutral);
+    // Positive control for the rejection below: only the blank value differs.
+    let blank = |key: &str| match key {
+        "HOME" => Some(home.as_os_str().to_owned()),
+        "CURATOR_SESSION_HOST_HOME" => Some("   ".into()),
+        _ => None,
+    };
+    assert_eq!(
+        default_home_dir_with(blank, home),
+        home.join(".haligward/sanctuary")
+    );
+    assert!(!neutral.exists(), "resolution must not create directories");
+    // Session paths derive from the neutral home through the same resolver.
+    let paths = resolve_session_paths(Some(&neutral), "s", None, None, None)?;
+    assert_eq!(paths.host_socket, neutral.join("sessions/s/host.sock"));
+    Ok(())
+}
+
+// Claim: an existing ~/.curator/session-host is picked up with zero env vars
+// when no legacy directory exists, and yields to ~/.archon/sanctuary and then
+// ~/.haligward/sanctuary when those exist. Limit: directory existence only.
+#[test]
+fn curator_session_host_fallback_yields_to_legacy_homes() -> TestResult {
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path();
+    let environment = |key: &str| match key {
+        "HOME" => Some(home.as_os_str().to_owned()),
+        _ => None,
+    };
+    // Nothing exists: historical default is unchanged.
+    assert_eq!(
+        default_home_dir_with(environment, home),
+        home.join(".haligward/sanctuary")
+    );
+    fs::create_dir_all(home.join(".curator/session-host"))?;
+    assert_eq!(
+        default_home_dir_with(environment, home),
+        home.join(".curator/session-host")
+    );
+    // A bare ~/.curator (no session-host subdirectory) must not trigger it.
+    let bare = tempfile::tempdir()?;
+    fs::create_dir_all(bare.path().join(".curator"))?;
+    let bare_env = |key: &str| match key {
+        "HOME" => Some(bare.path().as_os_str().to_owned()),
+        _ => None,
+    };
+    assert_eq!(
+        default_home_dir_with(bare_env, bare.path()),
+        bare.path().join(".haligward/sanctuary")
+    );
+    fs::create_dir_all(home.join(".archon/sanctuary"))?;
+    assert_eq!(
+        default_home_dir_with(environment, home),
+        home.join(".archon/sanctuary")
+    );
+    fs::create_dir_all(home.join(".haligward/sanctuary"))?;
+    assert_eq!(
+        default_home_dir_with(environment, home),
+        home.join(".haligward/sanctuary")
+    );
+    // An explicit env override still beats every existing directory.
+    let explicit = |key: &str| match key {
+        "HOME" => Some(home.as_os_str().to_owned()),
+        "CURATOR_SESSION_HOST_HOME" => Some(home.join("explicit").into_os_string()),
+        _ => None,
+    };
+    assert_eq!(default_home_dir_with(explicit, home), home.join("explicit"));
+    Ok(())
+}
+
 #[test]
 fn reject_inconsistent_protocol_and_metadata() -> TestResult {
     let base = fixture();

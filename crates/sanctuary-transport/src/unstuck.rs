@@ -282,6 +282,7 @@ pub(crate) fn default_config_path() -> Option<PathBuf> {
     let dirs = [
         home.join(".haligward/sanctuary"),
         home.join(".archon/sanctuary"),
+        home.join(".curator/session-host"),
         home.join(".haligward"),
         home.join(".archon"),
         home.join(".curator"),

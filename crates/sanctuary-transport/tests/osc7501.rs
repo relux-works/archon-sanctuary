@@ -267,7 +267,7 @@ time.sleep(10)
 async fn osc_v08_capability_query_single_responder_and_bounded_burst() -> TestResult {
     let home = tmp_home()?;
     let script_path = home.path().join("query_osc.py");
-    let script = r#"import os, select, sys, tty
+    let script = r#"import os, select, sys, time, tty
 
 # Put stdin in raw mode so capability reply bytes arrive immediately without CR/LF.
 tty.setraw(0)
@@ -304,6 +304,10 @@ while True:
             sys.stdout.write("\x1b]7501;?\x1b\\")
         sys.stdout.write("\x1b]7501;state=working:app=floodok\x1b\\")
         sys.stdout.flush()
+        # Keep the child alive until the test stops the host so early PTY exit
+        # cannot race final wait_state/stop RPCs (select on stdin would return
+        # immediately because the 50 capability replies are already buffered).
+        time.sleep(5.0)
         break
 "#;
     std::fs::write(&script_path, script)?;

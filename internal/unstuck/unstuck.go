@@ -82,7 +82,8 @@ func DefaultConfigPath() string {
 	}
 	haligwardDir := filepath.Join(home, ".haligward", "sanctuary")
 	archonDir := filepath.Join(home, ".archon", "sanctuary")
-	for _, dir := range []string{haligwardDir, archonDir, filepath.Join(home, ".curator")} {
+	curatorSessionHostDir := filepath.Join(home, ".curator", "session-host")
+	for _, dir := range []string{haligwardDir, archonDir, curatorSessionHostDir, filepath.Join(home, ".curator")} {
 		for _, name := range []string{"unstuck.json", "unstuck.toml"} {
 			path := filepath.Join(dir, name)
 			if _, err := os.Stat(path); err == nil {
