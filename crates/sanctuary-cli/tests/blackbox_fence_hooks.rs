@@ -385,3 +385,232 @@ fn e2e_repeatable_wakehooks_goal_lifecycle_and_failure_logging() -> Res<()> {
     );
     Ok(())
 }
+
+// Claim: running `freeze --all` and `unfreeze --all` via the real compiled
+// binary against a symlinked legacy home (`$HOME/.archon/sanctuary ->
+// $HOME/.curator/session-host`, mode 0700) with zero `--home` override succeeds
+// (exit 0, valid JSON, zero `state_sync_unknown`), handles dozens of stale
+// directories plus unresponsive sockets concurrently well under sequential
+// timeout budget, survives a second `freeze --all`, and fails closed when the
+// symlink target is widened to 0755.
+#[test]
+fn e2e_freeze_and_unfreeze_all_symlinked_legacy_home_and_stale_fleet() -> Res<()> {
+    let root = tempfile::Builder::new().prefix("sbbf-frz-").tempdir_in("/tmp")?;
+    let fake_home = root.path();
+    let real_sanctuary = fake_home.join(".curator/session-host");
+    std::fs::create_dir_all(&real_sanctuary)?;
+    std::fs::set_permissions(&real_sanctuary, std::fs::Permissions::from_mode(0o700))?;
+    let archon_dir = fake_home.join(".archon");
+    std::fs::create_dir_all(&archon_dir)?;
+    let symlink_home = archon_dir.join("sanctuary");
+    std::os::unix::fs::symlink(&real_sanctuary, &symlink_home)?;
+
+    // Helper invoking binary with fake HOME and NO `--home` flag so default
+    // home resolution picks the legacy `$HOME/.archon/sanctuary` symlink.
+    // TMUX_TMPDIR points into fake_home so even if `/usr/bin/tmux` exists on
+    // Linux, the test never connects to an operator's real tmux server.
+    let tmux_tmp = fake_home.join("tmux-isolated");
+    std::fs::create_dir_all(&tmux_tmp)?;
+    std::fs::set_permissions(&tmux_tmp, std::fs::Permissions::from_mode(0o700))?;
+    let invoke = |args: &[&str]| -> Res<Output> {
+        Ok(Command::new(BIN)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", fake_home)
+            .env("TMPDIR", "/tmp")
+            .env("TMUX_TMPDIR", &tmux_tmp)
+            .args(args)
+            .output()?)
+    };
+
+    // Start two live detached sessions under the symlinked home.
+    let script_path = fake_home.join("noop.sh");
+    std::fs::write(&script_path, format!("#!/bin/sh\n{LEAD_SH}\n"))?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))?;
+    let plan = fake_home.join("plan.json");
+    std::fs::write(
+        &plan,
+        json!({"binary":"/bin/sh","args":[script_path],"cwd":fake_home,"env":[RUNNER_PATH]})
+            .to_string(),
+    )?;
+    let plan_s = plan.to_str().ok_or("utf8 plan path")?;
+
+    struct LiveGuard<'a> {
+        fake_home: &'a Path,
+        tmux_tmp: &'a Path,
+        exec: &'static str,
+        host_pid: Option<i64>,
+    }
+    impl Drop for LiveGuard<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new(BIN)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", self.fake_home)
+                .env("TMPDIR", "/tmp")
+                .env("TMUX_TMPDIR", self.tmux_tmp)
+                .args(["unfreeze", "--execution", self.exec])
+                .output();
+            let stopped = Command::new(BIN)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", self.fake_home)
+                .env("TMPDIR", "/tmp")
+                .env("TMUX_TMPDIR", self.tmux_tmp)
+                .args(["stop", "--execution", self.exec])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !stopped
+                && let Some(pid) = self.host_pid
+                && let Ok(raw) = i32::try_from(pid)
+                && raw > 1
+            {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(raw),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+    }
+
+    let mut guards = Vec::new();
+    for exec in ["live-a", "live-b"] {
+        let out = invoke(&[
+            "start", "--execution", exec, "--adapter", "json-fixture", "--plan", plan_s,
+            "--fresh", "--detach",
+        ])?;
+        assert!(
+            out.status.success(),
+            "start {exec} failed: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let host_pid = serde_json::from_slice::<Value>(&out.stdout)
+            .ok()
+            .and_then(|v| v["host_pid"].as_i64());
+        guards.push(LiveGuard { fake_home, tmux_tmp: &tmux_tmp, exec, host_pid });
+    }
+
+    // Seed 40 stale dirs with no host.sock, 10 stale dirs with dead host.sock,
+    // and 8 silent sockets that accept connections without replying (if dialed
+    // sequentially at 1s timeout each, those 8 alone would take >=8s).
+    let sessions_dir = real_sanctuary.join("sessions");
+    for i in 0..40 {
+        let d = sessions_dir.join(format!("stale-nosock-{i:02}"));
+        std::fs::create_dir_all(&d)?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    for i in 0..10 {
+        let d = sessions_dir.join(format!("stale-dead-{i:02}"));
+        std::fs::create_dir_all(&d)?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+        drop(std::os::unix::net::UnixListener::bind(d.join("host.sock"))?);
+    }
+    let mut silent_listeners = Vec::new();
+    for i in 0..8 {
+        let d = sessions_dir.join(format!("silent-{i:02}"));
+        std::fs::create_dir_all(&d)?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+        silent_listeners.push(std::os::unix::net::UnixListener::bind(d.join("host.sock"))?);
+    }
+
+    // 1. First `freeze --all --include-tmux=true --timeout 1s`: must succeed
+    //    concurrently (<6s, vs >=8s sequential for 8 silent sockets) with zero
+    //    state_sync_unknown; silent sockets must report in `failed`, not `skipped`.
+    let started = Instant::now();
+    let out = invoke(&["freeze", "--all", "--include-tmux=true", "--timeout", "1s"])?;
+    let elapsed = started.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "freeze --all failed: stdout={stdout} stderr={stderr}");
+    assert!(!stderr.contains("state_sync_unknown"), "stderr={stderr}");
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "freeze --all took {elapsed:?}, expected concurrent execution (<6s vs >=8s sequential)"
+    );
+    let report: Value = serde_json::from_str(&stdout)?;
+    assert_eq!(report["op"], "freeze", "{report}");
+    assert_eq!(report["tmux_frozen"], 0, "{report}");
+    let done: Vec<&str> = report["done"]
+        .as_array()
+        .ok_or("done array")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(done, vec!["live-a", "live-b"], "{report}");
+    let failed = report["failed"].as_array().ok_or("failed array")?;
+    assert_eq!(failed.len(), 8, "expected 8 silent accepting sockets in failed: {report}");
+    let skipped = report["skipped"].as_array().ok_or("skipped array")?;
+    assert_eq!(skipped.len(), 50, "expected 50 missing/dead-sock stale dirs in skipped: {report}");
+    let ledger_path = real_sanctuary.join("frozen-tmux.json");
+    assert!(ledger_path.exists(), "frozen-tmux.json not written into canonical home");
+    assert_eq!(
+        std::fs::symlink_metadata(&ledger_path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    for exec in ["live-a", "live-b"] {
+        let st: Value = serde_json::from_slice(&invoke(&["status", "--execution", exec])?.stdout)?;
+        assert_eq!(st["state"]["frozen"], true, "{exec}: {st}");
+    }
+
+    // 2. Second `freeze --all` must also finish quickly without hanging.
+    let started2 = Instant::now();
+    let out2 = invoke(&["freeze", "--all", "--include-tmux=true", "--timeout", "1s"])?;
+    let elapsed2 = started2.elapsed();
+    assert!(
+        out2.status.success(),
+        "second freeze --all failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(elapsed2 < Duration::from_secs(6), "second freeze --all took {elapsed2:?}");
+
+    // 3. `unfreeze --all --include-tmux=true` through symlinked home: exit 0,
+    //    zero state_sync_unknown, removes frozen-tmux.json, unfreezes live hosts.
+    let started3 = Instant::now();
+    let out3 = invoke(&["unfreeze", "--all", "--include-tmux=true", "--timeout", "1s"])?;
+    let elapsed3 = started3.elapsed();
+    let stdout3 = String::from_utf8_lossy(&out3.stdout);
+    let stderr3 = String::from_utf8_lossy(&out3.stderr);
+    assert!(out3.status.success(), "unfreeze --all failed: stdout={stdout3} stderr={stderr3}");
+    assert!(!stderr3.contains("state_sync_unknown"), "stderr={stderr3}");
+    assert!(elapsed3 < Duration::from_secs(6), "unfreeze --all took {elapsed3:?}");
+    let report3: Value = serde_json::from_str(&stdout3)?;
+    assert_eq!(report3["op"], "unfreeze", "{report3}");
+    let done3: Vec<&str> = report3["done"]
+        .as_array()
+        .ok_or("done array")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(done3, vec!["live-a", "live-b"], "{report3}");
+    assert!(!ledger_path.exists(), "frozen-tmux.json was not removed on unfreeze");
+    for exec in ["live-a", "live-b"] {
+        let st: Value = serde_json::from_slice(&invoke(&["status", "--execution", exec])?.stdout)?;
+        assert!(
+            !st["state"]["frozen"].as_bool().unwrap_or(false),
+            "{exec} still frozen: {st}"
+        );
+    }
+
+    // 4. Negative control with LIVE hosts still running: widening symlink target
+    //    to 0755 must fail closed BEFORE freezing any live session (zero side effects).
+    drop(silent_listeners);
+    std::fs::set_permissions(&real_sanctuary, std::fs::Permissions::from_mode(0o755))?;
+    let refused = invoke(&["freeze", "--all", "--include-tmux=true", "--timeout", "1s"])?;
+    assert!(!refused.status.success(), "non-private symlink target must fail closed");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("state_directory_not_private"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    for exec in ["live-a", "live-b"] {
+        let st: Value = serde_json::from_slice(&invoke(&["status", "--execution", exec])?.stdout)?;
+        assert!(
+            !st["state"]["frozen"].as_bool().unwrap_or(false),
+            "{exec} must remain unfrozen when pre-flight home check refuses: {st}"
+        );
+    }
+    std::fs::set_permissions(&real_sanctuary, std::fs::Permissions::from_mode(0o700))?;
+    drop(guards);
+    Ok(())
+}

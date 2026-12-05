@@ -1,6 +1,6 @@
 use crate::{
     StoreError,
-    session::{atomic_write, atomic_write_unchecked, sync_directory},
+    session::{atomic_write, atomic_write_unchecked, resolve_home_dir, sync_directory},
 };
 pub use sanctuary_wire::GlobalConfig;
 use sanctuary_wire::{
@@ -8,9 +8,9 @@ use sanctuary_wire::{
     WireInteractiveBackend, WireScrollMode, to_go_json_pretty, validate_selection,
 };
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     io::{self, Read},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -94,12 +94,27 @@ fn normalize_detach_key(value: &str) -> Result<String, StoreError> {
     Ok(format!("{} {}", parts[0], second))
 }
 
-fn read_home(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    let file = match fs::File::open(path) {
+fn read_home_file(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+    let Some(resolved) = resolve_home_dir(dir, false)? else {
+        return Ok(None);
+    };
+    let path = resolved.join(name);
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(&path)
+    {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(nix::libc::ELOOP) => {
+            return Err(StoreError::StateNotPrivate);
+        }
         Err(e) => return Err(StoreError::StateUnreadable(e)),
     };
+    let info = file.metadata().map_err(StoreError::StateUnreadable)?;
+    if !info.is_file() {
+        return Err(StoreError::StateNotPrivate);
+    }
     let mut data = Vec::new();
     file.take(MAX_FRAME_BYTES as u64 + 1)
         .read_to_end(&mut data)
@@ -110,13 +125,19 @@ fn read_home(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     Ok(Some(data))
 }
 
+fn check_home_leaf(dir: &Path, name: &str) -> Result<(), StoreError> {
+    match fs::symlink_metadata(dir.join(name)) {
+        Ok(info) if !info.is_file() => Err(StoreError::StateNotPrivate),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StoreError::StateWriteFailed(error)),
+    }
+}
+
 fn write_home(dir: &Path, name: &str, data: &[u8]) -> Result<(), StoreError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(StoreError::StateWriteFailed)?;
-    atomic_write_unchecked(dir, name, data)
+    let resolved = resolve_home_dir(dir, true)?.ok_or(StoreError::StateDirectoryNotPrivate)?;
+    check_home_leaf(&resolved, name)?;
+    atomic_write_unchecked(&resolved, name, data)
 }
 
 fn overlay(base: &mut serde_json::Value, supplied: serde_json::Value) {
@@ -136,8 +157,7 @@ fn overlay(base: &mut serde_json::Value, supplied: serde_json::Value) {
 }
 
 pub fn load_global_config(home_dir: impl AsRef<Path>) -> Result<GlobalConfig, StoreError> {
-    let path = home_dir.as_ref().join("config.json");
-    let Some(raw) = read_home(&path)? else {
+    let Some(raw) = read_home_file(home_dir.as_ref(), "config.json")? else {
         return Ok(default_global_config());
     };
     let mut supplied: serde_json::Value =
@@ -214,7 +234,7 @@ pub fn write_selection_env(
 pub fn load_frozen_tmux(
     home_dir: impl AsRef<Path>,
 ) -> Result<GoSlice<StandaloneTmuxFreezeRecord>, StoreError> {
-    match read_home(&home_dir.as_ref().join("frozen-tmux.json"))? {
+    match read_home_file(home_dir.as_ref(), "frozen-tmux.json")? {
         None => Ok(GoSlice::default()),
         Some(raw) => serde_json::from_slice(&raw).map_err(|_| StoreError::StateCorrupt),
     }
@@ -235,10 +255,19 @@ pub fn save_frozen_tmux(
 /// Ledger cleanup only. Resuming processes belongs to the host, after it has
 /// verified process identity; persistence never signals stored PIDs.
 pub fn remove_frozen_tmux(home_dir: impl AsRef<Path>) -> Result<(), StoreError> {
-    let dir = home_dir.as_ref();
-    match fs::remove_file(dir.join("frozen-tmux.json")) {
-        Ok(()) => sync_directory(dir),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    let Some(resolved) = resolve_home_dir(home_dir.as_ref(), false)? else {
+        return Ok(());
+    };
+    let path = resolved.join("frozen-tmux.json");
+    match fs::symlink_metadata(&path) {
+        Ok(info) if !info.is_file() => return Err(StoreError::StateNotPrivate),
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(StoreError::StateWriteFailed(error)),
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => sync_directory(&resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(StoreError::StateWriteFailed(error)),
     }
 }

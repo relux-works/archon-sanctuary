@@ -619,6 +619,62 @@ pub(crate) async fn process_started_at_token_async(pid: i64) -> Option<String> {
         .flatten()
 }
 
+/// Collects `start` and every ancestor PID up to (excluding) PID 1 from
+/// `(pid, ppid)` rows, with cycle protection.
+pub(crate) fn ancestor_pids_from_rows(
+    start: i64,
+    rows: &[(i64, i64)],
+) -> std::collections::HashSet<i64> {
+    let mut parents: std::collections::HashMap<i64, i64> = Default::default();
+    for &(pid, ppid) in rows {
+        if pid > 1 {
+            parents.insert(pid, ppid);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    let mut cur = start;
+    while cur > 1 && out.insert(cur) {
+        let Some(&next) = parents.get(&cur) else {
+            break;
+        };
+        cur = next;
+    }
+    out
+}
+
+/// Returns the current process PID and all ancestor PIDs via `ps -axo pid=,ppid=`.
+/// Returns `Err` if the process-table probe fails so callers can fail safe
+/// instead of risking SIGSTOPing an enclosing shell or tmux pane.
+pub(crate) fn caller_and_ancestor_pids() -> Result<std::collections::HashSet<i64>, String> {
+    let me = i64::from(std::process::id());
+    let ppid = i64::from(nix::unistd::getppid().as_raw());
+    let bytes = run_ps_bounded(&["-axo", "pid=,ppid="], &[])?;
+    let text = String::from_utf8_lossy(&bytes);
+    let rows: Vec<(i64, i64)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<i64>().ok()?;
+            let parent = fields.next()?.parse::<i64>().ok()?;
+            (pid > 0 && parent >= 0).then_some((pid, parent))
+        })
+        .collect();
+    let mut out = ancestor_pids_from_rows(me, &rows);
+    out.insert(me);
+    if ppid > 1 {
+        out.extend(ancestor_pids_from_rows(ppid, &rows));
+    }
+    Ok(out)
+}
+
+/// [`caller_and_ancestor_pids`] on the blocking pool.
+pub(crate) async fn caller_and_ancestor_pids_async()
+-> Result<std::collections::HashSet<i64>, String> {
+    tokio::task::spawn_blocking(caller_and_ancestor_pids)
+        .await
+        .map_err(|e| format!("ancestry_task_failed:{e}"))?
+}
+
 /// Descendant PIDs of `root` via `ps -axo pid=,ppid=,stat=` (zombies excluded).
 pub(crate) async fn descendant_pids(root: i64) -> Vec<i64> {
     if root <= 1 {
@@ -903,6 +959,35 @@ mod tests {
         assert_eq!(zombie, ProcessProbe::Dead);
         assert_eq!(probe_process_identity(pid), ProcessProbe::Dead);
         assert_eq!(runner_liveness(pid, "", None, None, true), RunnerLiveness::Dead);
+        Ok(())
+    }
+
+    // Claim: ancestor_pids_from_rows walks the full ppid chain up to (excluding)
+    // PID 1, handles cycles without looping, and caller_and_ancestor_pids always
+    // includes self and getppid().
+    #[test]
+    fn ancestor_pids_walk_and_cycle_guard() -> TestResult {
+        let rows = [(500, 400), (400, 300), (300, 1), (999, 888)];
+        let chain = ancestor_pids_from_rows(500, &rows);
+        assert_eq!(chain, std::collections::HashSet::from([500, 400, 300]));
+        let cyclic = [(10, 20), (20, 10)];
+        assert_eq!(
+            ancestor_pids_from_rows(10, &cyclic),
+            std::collections::HashSet::from([10, 20])
+        );
+        let mine = caller_and_ancestor_pids().map_err(|e| format!("ancestry failed: {e}"))?;
+        assert!(mine.contains(&i64::from(std::process::id())));
+        let parent = i64::from(nix::unistd::getppid().as_raw());
+        if parent > 1 {
+            assert!(mine.contains(&parent));
+            // Independently look up grandparent via ps to prove the multi-hop walk works.
+            if let Ok(gp_bytes) = run_ps_bounded(&["-o", "ppid=", "-p", &parent.to_string()], &[])
+                && let Ok(gp) = String::from_utf8_lossy(&gp_bytes).trim().parse::<i64>()
+                && gp > 1
+            {
+                assert!(mine.contains(&gp), "grandparent {gp} missing from {mine:?}");
+            }
+        }
         Ok(())
     }
 }

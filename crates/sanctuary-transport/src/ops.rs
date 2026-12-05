@@ -64,19 +64,27 @@ impl SessionProbe {
     }
 }
 
-/// Opens `state.json` once and reads both its metadata (mtime, owner UID) and
-/// bounded contents from the same file descriptor to avoid snapshot skew.
+/// Opens `state.json` once with `O_NOFOLLOW | O_NONBLOCK` and reads both its
+/// metadata (mtime, owner UID, regular-file check) and bounded contents from
+/// the same file descriptor so FIFOs cannot block and snapshot skew is avoided.
 fn read_state_snapshot(
     path: &Path,
 ) -> (Option<State>, Option<&'static str>, Option<i64>, Option<u32>) {
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
-    let file = match std::fs::File::open(path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+    {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None, None, None),
         Err(_) => return (None, Some("unreadable_state_json"), None, None),
     };
     let meta = file.metadata().ok();
+    if meta.as_ref().is_some_and(|m| !m.is_file()) {
+        return (None, Some("unreadable_state_json"), None, None);
+    }
     let mtime = meta
         .as_ref()
         .and_then(|m| m.modified().ok())
@@ -692,67 +700,219 @@ pub(crate) fn render_guide(state: Option<&State>, home: &Path, execution: &str) 
 // Fleet freeze / supervise
 // ---------------------------------------------------------------------------
 
+const FLEET_OP_CONCURRENCY: usize = 32;
+const TMUX_LIST_TIMEOUT: Duration = Duration::from_secs(3);
+
+enum FleetOutcome {
+    Done(String, Option<String>),
+    Skipped(String, Option<String>),
+    Failed(String, String, Option<String>),
+}
+
+struct FleetRun {
+    report: serde_json::Value,
+    live_tmux_sessions: std::collections::HashSet<String>,
+}
+
 async fn fleet_op(
     home: &Path,
     except: &[String],
     op: &str,
     reason: &str,
     timeout: Duration,
-) -> serde_json::Value {
+    excluded_pids: Option<&std::collections::HashSet<i64>>,
+) -> FleetRun {
     let mut done = Vec::new();
     let mut skipped = Vec::new();
-    let mut failed = Vec::new();
+    let mut failed_pairs: Vec<(String, String)> = Vec::new();
+    let mut live_tmux_sessions = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    let mut except_live_probe = Vec::new();
+
     for (execution, dir) in session_dirs(home) {
+        let socket = dir.join("host.sock");
+        let has_sock = std::fs::symlink_metadata(&socket).is_ok();
         if except.iter().any(|e| e == &execution) {
+            skipped.push(execution.clone());
+            if has_sock {
+                except_live_probe.push((execution, socket));
+            }
+            continue;
+        }
+        // Fast skip historical/dead session directories that have no host.sock.
+        if !has_sock {
             skipped.push(execution);
             continue;
         }
-        let client = ControlClient::unix(dir.join("host.sock"), timeout);
-        let state = match client.request(&status_req()).await {
-            Ok(r) if r.code == "ok" => r.state,
-            _ => {
-                skipped.push(execution);
-                continue;
+        candidates.push((execution, socket));
+    }
+
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(FLEET_OP_CONCURRENCY));
+    let excluded = excluded_pids.cloned().map(std::sync::Arc::new);
+    let mut set = tokio::task::JoinSet::new();
+    let mut task_execs = std::collections::HashMap::new();
+
+    for (execution, socket) in candidates {
+        let sem = std::sync::Arc::clone(&sem);
+        let op = op.to_owned();
+        let reason = reason.to_owned();
+        let excluded = excluded.clone();
+        let exec_name = execution.clone();
+        let handle = set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return FleetOutcome::Failed(execution, "semaphore_closed".to_owned(), None);
+            };
+            let client = ControlClient::unix(&socket, timeout);
+            let state = match client.request(&status_req()).await {
+                Ok(r) if r.code == "ok" => r.state,
+                Ok(r) => return FleetOutcome::Failed(execution, r.code, None),
+                Err(e) if e.code() == "host_unavailable" => {
+                    return FleetOutcome::Skipped(execution, None);
+                }
+                Err(e) => return FleetOutcome::Failed(execution, e.code().to_owned(), None),
+            };
+            let tmux = (!state.tmux_session.is_empty()).then(|| state.tmux_session.clone());
+            // Never freeze the managed session whose workload encloses this CLI caller.
+            if op == "freeze"
+                && state.runner_pid > 1
+                && excluded
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&state.runner_pid))
+            {
+                return FleetOutcome::Skipped(execution, tmux);
             }
-        };
-        let req = Request {
-            op: op.to_owned(),
-            execution: state.execution.clone(),
-            epoch: state.epoch,
-            reason: reason.to_owned(),
-            ..Request::default()
-        };
-        match client.request(&req).await {
-            Ok(r) if r.code == "ok" => done.push(execution),
-            Ok(r) => failed.push(serde_json::json!({"execution": execution, "code": r.code})),
-            Err(e) => failed.push(serde_json::json!({"execution": execution, "code": e.code()})),
+            let req = Request {
+                op,
+                execution: state.execution.clone(),
+                epoch: state.epoch,
+                reason,
+                ..Request::default()
+            };
+            match client.request(&req).await {
+                Ok(r) if r.code == "ok" => FleetOutcome::Done(execution, tmux),
+                Ok(r) => FleetOutcome::Failed(execution, r.code, tmux),
+                Err(e) => FleetOutcome::Failed(execution, e.code().to_owned(), tmux),
+            }
+        });
+        task_execs.insert(handle.id(), exec_name);
+    }
+
+    // Also probe live excluded sessions' tmux_session names concurrently so
+    // relocated `--state` excluded sessions are never treated as standalone.
+    let mut except_set = tokio::task::JoinSet::new();
+    for (_, socket) in except_live_probe {
+        let sem = std::sync::Arc::clone(&sem);
+        except_set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return None;
+            };
+            match ControlClient::unix(&socket, timeout).request(&status_req()).await {
+                Ok(r) if r.code == "ok" && !r.state.tmux_session.is_empty() => {
+                    Some(r.state.tmux_session)
+                }
+                _ => None,
+            }
+        });
+    }
+
+    while let Some(res) = set.join_next_with_id().await {
+        match res {
+            Ok((_, FleetOutcome::Done(execution, tmux))) => {
+                if let Some(t) = tmux {
+                    live_tmux_sessions.insert(t);
+                }
+                done.push(execution);
+            }
+            Ok((_, FleetOutcome::Skipped(execution, tmux))) => {
+                if let Some(t) = tmux {
+                    live_tmux_sessions.insert(t);
+                }
+                skipped.push(execution);
+            }
+            Ok((_, FleetOutcome::Failed(execution, code, tmux))) => {
+                if let Some(t) = tmux {
+                    live_tmux_sessions.insert(t);
+                }
+                failed_pairs.push((execution, code));
+            }
+            Err(err) => {
+                if let Some(execution) = task_execs.remove(&err.id()) {
+                    failed_pairs.push((execution, "internal_task_failed".to_owned()));
+                }
+            }
         }
     }
-    serde_json::json!({ "op": op, "done": done, "skipped": skipped, "failed": failed })
+    while let Some(res) = except_set.join_next().await {
+        if let Ok(Some(t)) = res {
+            live_tmux_sessions.insert(t);
+        }
+    }
+    done.sort();
+    skipped.sort();
+    failed_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let failed: Vec<serde_json::Value> = failed_pairs
+        .into_iter()
+        .map(|(execution, code)| serde_json::json!({"execution": execution, "code": code}))
+        .collect();
+    FleetRun {
+        report: serde_json::json!({ "op": op, "done": done, "skipped": skipped, "failed": failed }),
+        live_tmux_sessions,
+    }
 }
 
-async fn tmux_panes() -> Vec<(String, i64)> {
+/// Collects managed tmux session names from `state.json` snapshots (non-blocking)
+/// merged with live `status` mappings collected during `fleet_op`.
+fn managed_tmux_sessions(
+    home: &Path,
+    live: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    let mut out = live.clone();
+    for (_, dir) in session_dirs(home) {
+        let (state, _, _, _) = read_state_snapshot(&dir.join("state.json"));
+        if let Some(s) = state
+            && !s.tmux_session.is_empty()
+        {
+            out.insert(s.tmux_session);
+        }
+    }
+    out
+}
+
+enum TmuxPanesResult {
+    Panes(Vec<(String, i64)>),
+    Unavailable,
+    TimedOut,
+}
+
+async fn tmux_panes() -> TmuxPanesResult {
     let Ok(bin) = crate::tmux::tmux_binary() else {
-        return Vec::new();
+        return TmuxPanesResult::Unavailable;
     };
-    let Ok(out) = tokio::process::Command::new(bin)
-        .args(["list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"])
-        .stdin(Stdio::null())
-        .output()
-        .await
-    else {
-        return Vec::new();
+    let out = match tokio::time::timeout(
+        TMUX_LIST_TIMEOUT,
+        tokio::process::Command::new(bin)
+            .args(["list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return TmuxPanesResult::Unavailable,
+        Err(_) => return TmuxPanesResult::TimedOut,
     };
-    String::from_utf8_lossy(&out.stdout)
+    let panes = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
             let (s, p) = l.split_once('\t')?;
             Some((s.to_owned(), p.trim().parse().ok()?))
         })
-        .collect()
+        .collect();
+    TmuxPanesResult::Panes(panes)
 }
 
-fn signal(pid: i64, sig: nix::sys::signal::Signal) {
+fn signal_pid(pid: i64, sig: nix::sys::signal::Signal) {
     let me = i64::from(std::process::id());
     if pid <= 1 || pid == me {
         return;
@@ -762,6 +922,38 @@ fn signal(pid: i64, sig: nix::sys::signal::Signal) {
     }
 }
 
+/// Merges a standalone tmux freeze record into `records` by unioning PIDs so
+/// repeated freeze calls never drop previously recorded recovery PIDs.
+fn merge_tmux_freeze_record(
+    records: &mut GoSlice<StandaloneTmuxFreezeRecord>,
+    session: String,
+    pane: i64,
+    new_pids: Vec<i64>,
+    frozen_at: String,
+    reason: String,
+) {
+    let items = records.make_mut();
+    let mut merged_pids = new_pids;
+    let mut kept = Vec::with_capacity(items.len());
+    for rec in items.drain(..) {
+        if rec.session == session && rec.pane_pid == pane {
+            merged_pids.extend(rec.pids.iter().copied());
+        } else {
+            kept.push(rec);
+        }
+    }
+    merged_pids.sort_unstable();
+    merged_pids.dedup();
+    kept.push(StandaloneTmuxFreezeRecord {
+        session,
+        pane_pid: pane,
+        pids: GoSlice::from(merged_pids),
+        frozen_at,
+        reason,
+    });
+    *items = kept;
+}
+
 pub(crate) async fn freeze_fleet(
     home: &Path,
     except: &[String],
@@ -769,33 +961,76 @@ pub(crate) async fn freeze_fleet(
     include_tmux: bool,
     timeout: Duration,
 ) -> Result<serde_json::Value, TransportError> {
-    let mut report = fleet_op(home, except, "freeze", reason, timeout).await;
-    if include_tmux {
-        let managed: Vec<String> = list_sessions(home, false, timeout)
-            .await?
-            .into_iter()
-            .map(|s| s.tmux_session)
-            .filter(|s| !s.is_empty())
-            .collect();
-        let mut records = sanctuary_store::load_frozen_tmux(home)?;
-        for (session, pane) in tmux_panes().await {
-            if managed.contains(&session) || except.contains(&session) {
-                continue;
+    // Pre-flight home ledger validation BEFORE sending any freeze RPCs so a
+    // non-private symlinked home or leaf symlink refuses with zero side effects.
+    let mut records = if include_tmux {
+        let existing = sanctuary_store::load_frozen_tmux(home)?;
+        // Verify home writability/privacy up front before mutating live sessions.
+        sanctuary_store::save_frozen_tmux(home, &existing)?;
+        Some(existing)
+    } else {
+        None
+    };
+
+    let ancestry = util::caller_and_ancestor_pids_async().await;
+    let run = fleet_op(
+        home,
+        except,
+        "freeze",
+        reason,
+        timeout,
+        ancestry.as_ref().ok(),
+    )
+    .await;
+    let mut report = run.report;
+
+    if let Some(ref mut records) = records {
+        match tmux_panes().await {
+            TmuxPanesResult::TimedOut => {
+                report["tmux_error"] = serde_json::json!("tmux_list_timeout");
             }
-            let mut pids = vec![pane];
-            pids.extend(util::descendant_pids(pane).await);
-            for pid in &pids {
-                signal(*pid, nix::sys::signal::Signal::SIGSTOP);
-            }
-            records.make_mut().push(StandaloneTmuxFreezeRecord {
-                session,
-                pane_pid: pane,
-                pids: GoSlice::from(pids),
-                frozen_at: util::now_rfc3339(),
-                reason: reason.to_owned(),
-            });
+            TmuxPanesResult::Unavailable => {}
+            TmuxPanesResult::Panes(panes) if panes.is_empty() => {}
+            TmuxPanesResult::Panes(panes) => match &ancestry {
+                Err(_) => {
+                    report["tmux_error"] = serde_json::json!("ancestry_unknown");
+                }
+                Ok(excluded) => {
+                    let managed = managed_tmux_sessions(home, &run.live_tmux_sessions);
+                    for (session, pane) in panes {
+                        if managed.contains(&session) || except.contains(&session) {
+                            continue;
+                        }
+                        // Never freeze the pane that encloses the caller's own shell.
+                        if excluded.contains(&pane) {
+                            continue;
+                        }
+                        let mut pids = vec![pane];
+                        pids.extend(util::descendant_pids(pane).await);
+                        pids.sort_unstable();
+                        pids.dedup();
+                        pids.retain(|p| *p > 1 && !excluded.contains(p));
+                        if pids.is_empty() {
+                            continue;
+                        }
+                        for pid in &pids {
+                            signal_pid(*pid, nix::sys::signal::Signal::SIGSTOP);
+                        }
+                        merge_tmux_freeze_record(
+                            records,
+                            session,
+                            pane,
+                            pids,
+                            util::now_rfc3339(),
+                            reason.to_owned(),
+                        );
+                    }
+                }
+            },
         }
-        sanctuary_store::save_frozen_tmux(home, &records)?;
+        if let Err(err) = sanctuary_store::save_frozen_tmux(home, records) {
+            report["tmux_error"] = serde_json::json!(err.as_code());
+        }
         report["tmux_frozen"] = serde_json::json!(records.len());
     }
     Ok(report)
@@ -807,18 +1042,39 @@ pub(crate) async fn unfreeze_fleet(
     include_tmux: bool,
     timeout: Duration,
 ) -> Result<serde_json::Value, TransportError> {
-    let mut report = fleet_op(home, except, "unfreeze", "", timeout).await;
-    if include_tmux {
-        let records = sanctuary_store::load_frozen_tmux(home)?;
+    // Pre-flight home ledger read before mutating live sessions.
+    let records = if include_tmux {
+        Some(sanctuary_store::load_frozen_tmux(home)?)
+    } else {
+        None
+    };
+
+    let run = fleet_op(home, except, "unfreeze", "", timeout, None).await;
+    let mut report = run.report;
+
+    if let Some(records) = records {
+        let mut remaining = Vec::new();
+        let mut unfrozen = 0usize;
         for record in records.iter() {
+            if except.iter().any(|e| e == &record.session) {
+                remaining.push(record.clone());
+                continue;
+            }
+            // Do not exclude ancestors from SIGCONT: resuming a stopped ancestor is required,
+            // and SIGCONT on a running process is a harmless no-op.
             for pid in record.pids.iter() {
                 if util::pid_alive(*pid) {
-                    signal(*pid, nix::sys::signal::Signal::SIGCONT);
+                    signal_pid(*pid, nix::sys::signal::Signal::SIGCONT);
                 }
             }
+            unfrozen += 1;
         }
-        sanctuary_store::remove_frozen_tmux(home)?;
-        report["tmux_unfrozen"] = serde_json::json!(records.len());
+        if remaining.is_empty() {
+            sanctuary_store::remove_frozen_tmux(home)?;
+        } else {
+            sanctuary_store::save_frozen_tmux(home, &GoSlice::from(remaining))?;
+        }
+        report["tmux_unfrozen"] = serde_json::json!(unfrozen);
     }
     Ok(report)
 }
@@ -895,5 +1151,38 @@ mod tests {
             resolve_runtime_provider_with(None, |_| None),
             DEFAULT_RUNTIME_PROVIDER
         );
+    }
+
+    // Claim: merge_tmux_freeze_record unions PIDs across repeated freezes and
+    // coalesces duplicate (session, pane_pid) records so recovery PIDs are never lost.
+    #[test]
+    fn merge_tmux_freeze_record_unions_recovery_pids() {
+        let mut records = GoSlice::from(vec![
+            StandaloneTmuxFreezeRecord {
+                session: "work".into(),
+                pane_pid: 100,
+                pids: GoSlice::from(vec![100, 101, 102]),
+                frozen_at: "t1".into(),
+                reason: "r1".into(),
+            },
+            StandaloneTmuxFreezeRecord {
+                session: "work".into(),
+                pane_pid: 100,
+                pids: GoSlice::from(vec![100, 103]),
+                frozen_at: "t2".into(),
+                reason: "r2".into(),
+            },
+            StandaloneTmuxFreezeRecord {
+                session: "other".into(),
+                pane_pid: 200,
+                pids: GoSlice::from(vec![200]),
+                frozen_at: "t1".into(),
+                reason: "r1".into(),
+            },
+        ]);
+        merge_tmux_freeze_record(&mut records, "work".into(), 100, vec![100], "t3".into(), "r3".into());
+        assert_eq!(records.len(), 2);
+        let work = records.iter().find(|r| r.session == "work").map(|r| r.pids.as_slice());
+        assert_eq!(work, Some([100, 101, 102, 103].as_slice()));
     }
 }

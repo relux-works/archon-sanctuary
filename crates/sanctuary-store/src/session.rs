@@ -128,6 +128,104 @@ pub(crate) fn sync_directory(dir: &Path) -> Result<(), StoreError> {
         .map_err(StoreError::StateSyncUnknown)
 }
 
+/// Strips trailing `/` bytes (except for root `"/"`) so `symlink_metadata`
+/// inspects a symlink itself instead of following `link/` to its target.
+fn trim_trailing_slashes(path: &Path) -> PathBuf {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    PathBuf::from(OsStr::from_bytes(&bytes[..end]))
+}
+
+/// Resolves a Sanctuary home directory for home-level ledger/config operations.
+///
+/// Legacy compat symlinks (e.g. `~/.archon/sanctuary -> ~/.curator/session-host`)
+/// are followed fail-closed: trailing slashes are stripped before `lstat` so
+/// `link/` cannot bypass symlink checks, every symlink hop is owned by the
+/// current effective UID (capped at 8 hops), and the canonical target must be a
+/// real directory owned by the current effective UID with strict `0700` mode.
+/// Non-symlink directories must be owned by the current effective UID.
+/// Leaf files inside the resolved directory keep `O_NOFOLLOW` enforcement.
+pub(crate) fn resolve_home_dir(dir: &Path, create: bool) -> Result<Option<PathBuf>, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    const MAX_SYMLINK_HOPS: usize = 8;
+
+    if !dir.is_absolute() {
+        return Err(StoreError::InvalidStateDirectory);
+    }
+    let trimmed = trim_trailing_slashes(dir);
+    let euid = nix::unistd::geteuid().as_raw();
+    let meta = match fs::symlink_metadata(&trimmed) {
+        Ok(m) => m,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&trimmed)
+                .map_err(StoreError::StateWriteFailed)?;
+            fs::symlink_metadata(&trimmed).map_err(|_| StoreError::StateDirectoryNotPrivate)?
+        }
+        Err(_) => return Err(StoreError::StateDirectoryNotPrivate),
+    };
+
+    if meta.file_type().is_symlink() {
+        let mut cur = trimmed;
+        let mut hops = 0usize;
+        loop {
+            let hop_meta =
+                fs::symlink_metadata(&cur).map_err(|_| StoreError::StateDirectoryNotPrivate)?;
+            if !hop_meta.file_type().is_symlink() {
+                break;
+            }
+            if hop_meta.uid() != euid {
+                return Err(StoreError::StateDirectoryNotPrivate);
+            }
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+                return Err(StoreError::StateDirectoryNotPrivate);
+            }
+            let target = fs::read_link(&cur).map_err(|_| StoreError::StateDirectoryNotPrivate)?;
+            let next = if target.is_absolute() {
+                target
+            } else {
+                cur.parent()
+                    .ok_or(StoreError::StateDirectoryNotPrivate)?
+                    .join(target)
+            };
+            cur = trim_trailing_slashes(&next);
+        }
+        let resolved =
+            fs::canonicalize(&cur).map_err(|_| StoreError::StateDirectoryNotPrivate)?;
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&resolved)
+            .map_err(|_| StoreError::StateDirectoryNotPrivate)?;
+        let target_meta = opened
+            .metadata()
+            .map_err(|_| StoreError::StateDirectoryNotPrivate)?;
+        if !target_meta.is_dir()
+            || target_meta.uid() != euid
+            || target_meta.permissions().mode() & 0o7777 != 0o700
+        {
+            return Err(StoreError::StateDirectoryNotPrivate);
+        }
+        return Ok(Some(resolved));
+    }
+
+    if !meta.is_dir() || meta.uid() != euid {
+        return Err(StoreError::StateDirectoryNotPrivate);
+    }
+    Ok(Some(trimmed))
+}
+
 #[derive(Debug)]
 pub struct SessionStore {
     dir: PathBuf,

@@ -645,3 +645,101 @@ fn refused_state_destination_leaves_no_marker() -> TestResult {
     assert!(!home.path().join("state.pending").exists());
     Ok(())
 }
+
+// Claim: a legacy compat symlinked Sanctuary home (~/.archon/sanctuary ->
+// ~/.curator/session-host, 0700, owned by current euid) succeeds for config
+// and frozen-tmux persistence/removal (including chained hops) without
+// state_sync_unknown, while non-private targets, dangling/cyclic links, and
+// leaf file symlinks inside the target fail closed.
+#[test]
+fn symlinked_home_resolves_fail_closed_and_protects_leaf_files() -> TestResult {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path();
+    let target = root.join(".curator/session-host");
+    fs::create_dir_all(&target)?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+    let archon_parent = root.join(".archon");
+    fs::create_dir_all(&archon_parent)?;
+    let link = archon_parent.join("sanctuary");
+    std::os::unix::fs::symlink(&target, &link)?;
+
+    // Chained 2-hop symlink also resolves safely when all hops/target are private.
+    let chain = root.join("chain-link");
+    std::os::unix::fs::symlink(&link, &chain)?;
+
+    // Positive: config + frozen-tmux round-trip and removal through symlinked home.
+    save_global_config(&link, &default_global_config())?;
+    assert_eq!(load_global_config(&chain)?, default_global_config());
+    let ledger: GoSlice<StandaloneTmuxFreezeRecord> = vec![StandaloneTmuxFreezeRecord {
+        session: "standalone".into(),
+        pane_pid: 4242,
+        pids: vec![4242, 4243].into(),
+        frozen_at: "2026-12-05T13:00:00Z".into(),
+        reason: "vpn".into(),
+    }]
+    .into();
+    save_frozen_tmux(&link, &ledger)?;
+    assert_eq!(load_frozen_tmux(&chain)?, ledger);
+    assert_eq!(
+        fs::symlink_metadata(target.join("frozen-tmux.json"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    remove_frozen_tmux(&link)?;
+    assert!(load_frozen_tmux(&link)?.is_empty());
+    assert!(!target.join("frozen-tmux.json").exists());
+
+    // Negative: leaf symlink inside valid 0700 symlinked home is refused on load/save/remove.
+    let decoy = root.join("decoy.json");
+    fs::write(&decoy, b"[]")?;
+    std::os::unix::fs::symlink(&decoy, target.join("frozen-tmux.json"))?;
+    code(load_frozen_tmux(&link), "state_not_private");
+    code(save_frozen_tmux(&link, &ledger), "state_not_private");
+    code(remove_frozen_tmux(&link), "state_not_private");
+    assert!(decoy.exists(), "leaf symlink target must never be unlinked");
+    fs::remove_file(target.join("frozen-tmux.json"))?;
+
+    // Negative: symlinked home whose target is not 0700 fails closed, including
+    // when invoked with a trailing slash (`link/`).
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+    let link_with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+    code(save_frozen_tmux(&link, &ledger), "state_directory_not_private");
+    code(save_frozen_tmux(&link_with_slash, &ledger), "state_directory_not_private");
+    code(load_frozen_tmux(&link), "state_directory_not_private");
+    code(load_frozen_tmux(&link_with_slash), "state_directory_not_private");
+    code(remove_frozen_tmux(&link), "state_directory_not_private");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+
+    // Positive: relative symlink target (`../.curator/session-host`) and 8-hop chain succeed.
+    let rel_link = archon_parent.join("rel-sanctuary");
+    std::os::unix::fs::symlink(Path::new("../.curator/session-host"), &rel_link)?;
+    save_frozen_tmux(&rel_link, &ledger)?;
+    assert_eq!(load_frozen_tmux(&rel_link)?, ledger);
+    remove_frozen_tmux(&rel_link)?;
+
+    let mut hop = target.clone();
+    for i in 1..=8 {
+        let next = root.join(format!("hop-{i}"));
+        std::os::unix::fs::symlink(&hop, &next)?;
+        hop = next;
+    }
+    save_frozen_tmux(&hop, &ledger)?;
+    remove_frozen_tmux(&hop)?;
+    // Negative: 9-hop symlink chain exceeds MAX_SYMLINK_HOPS and fails closed.
+    let hop9 = root.join("hop-9");
+    std::os::unix::fs::symlink(&hop, &hop9)?;
+    code(save_frozen_tmux(&hop9, &ledger), "state_directory_not_private");
+
+    // Negative: dangling symlink and cyclic symlink loop fail closed.
+    let dangling = root.join("dangling");
+    std::os::unix::fs::symlink(root.join("does-not-exist"), &dangling)?;
+    code(save_frozen_tmux(&dangling, &ledger), "state_directory_not_private");
+    let loop_a = root.join("loop-a");
+    let loop_b = root.join("loop-b");
+    std::os::unix::fs::symlink(&loop_b, &loop_a)?;
+    std::os::unix::fs::symlink(&loop_a, &loop_b)?;
+    code(save_frozen_tmux(&loop_a, &ledger), "state_directory_not_private");
+    Ok(())
+}
