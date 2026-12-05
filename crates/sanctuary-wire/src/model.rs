@@ -117,6 +117,10 @@ pub struct State {
     pub background_work: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub runner_pid: i64,
+    /// RFC 3339 start instant of `runner_pid`, recorded with the PID so
+    /// liveness probes can reject a recycled PID (absent in legacy state).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runner_started_at: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub frozen: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]

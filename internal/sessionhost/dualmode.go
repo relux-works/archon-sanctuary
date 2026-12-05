@@ -451,6 +451,7 @@ func (h *Host) SwitchModeWithBackend(ctx context.Context, targetMode, backendOve
 		if nativePID > 0 {
 			h.runnerPID = nativePID
 			next.RunnerPID = nativePID
+			next.RunnerStartedAt = processStartedAtToken(nativePID)
 		}
 	}
 	if err := h.persistLocked(next); err != nil {

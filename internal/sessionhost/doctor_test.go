@@ -341,3 +341,105 @@ func TestRunDoctorCheckCLIsDetectsHealthyAndDrifted(t *testing.T) {
 		t.Fatalf("expected cli_major_version_cutover finding for antigravity, got %+v", badRep.Findings)
 	}
 }
+
+func TestDoctorRejectsRecycledPIDAndSetRunnerPIDUpdatesStartedAt(t *testing.T) {
+	homeDir := t.TempDir()
+	// 1. Recycled PID with mismatched RunnerStartedAt -> healthy (no false orphan).
+	recycledDir := filepath.Join(homeDir, "sessions", "recycled")
+	if err := os.MkdirAll(recycledDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	staleStart := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	raw, _ := json.Marshal(sessionhost.State{
+		Version:         1,
+		Execution:       "recycled",
+		RunnerPID:       os.Getpid(),
+		RunnerStartedAt: staleStart,
+	})
+	if err := os.WriteFile(filepath.Join(recycledDir, "state.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := sessionhost.RunDoctor(context.Background(), sessionhost.DoctorOptions{
+		HomeDir:   homeDir,
+		Execution: "recycled",
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor recycled err = %v", err)
+	}
+	if !rep.Healthy || len(rep.Findings) != 0 {
+		t.Fatalf("expected recycled PID to be rejected cleanly, got %+v", rep)
+	}
+
+	// 2. Legacy state.json whose mtime predates the live process by >2s -> healthy.
+	legacyDir := filepath.Join(homeDir, "sessions", "legacy-recycled")
+	if err := os.MkdirAll(legacyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(legacyDir, "state.json")
+	legacyRaw, _ := json.Marshal(sessionhost.State{
+		Version:   1,
+		Execution: "legacy-recycled",
+		RunnerPID: os.Getpid(),
+	})
+	if err := os.WriteFile(legacyPath, legacyRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(legacyPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	legacyRep, err := sessionhost.RunDoctor(context.Background(), sessionhost.DoctorOptions{
+		HomeDir:   homeDir,
+		Execution: "legacy-recycled",
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor legacy-recycled err = %v", err)
+	}
+	if !legacyRep.Healthy || len(legacyRep.Findings) != 0 {
+		t.Fatalf("expected legacy recycled PID to be rejected by mtime, got %+v", legacyRep)
+	}
+
+	// 3. Go SetRunnerPID over a Rust-written stale RunnerStartedAt must update RunnerStartedAt.
+	cfg, _ := setup(t, fixtureadapters.JSON{}, false)
+	cfg.StateDir = filepath.Join(homeDir, "sessions", "cross-lang")
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h0 := openHost(t, cfg)
+	_ = h0.Close()
+	stateFile := filepath.Join(cfg.StateDir, "state.json")
+	seedRaw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read initial state.json: %v", err)
+	}
+	var seed sessionhost.State
+	if err := json.Unmarshal(seedRaw, &seed); err != nil {
+		t.Fatalf("decode initial state.json: %v", err)
+	}
+	seed.RunnerPID = 999999
+	seed.RunnerStartedAt = "2000-01-01T00:00:00Z"
+	patched, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatalf("marshal patched state.json: %v", err)
+	}
+	if err := os.WriteFile(stateFile, patched, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, cfg)
+	h.SetRunnerPID(os.Getpid())
+	_ = h.Close()
+	persistedRaw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read persisted state.json: %v", err)
+	}
+	var st sessionhost.State
+	if err := json.Unmarshal(persistedRaw, &st); err != nil {
+		t.Fatalf("decode persisted state.json: %v", err)
+	}
+	if st.RunnerPID != os.Getpid() {
+		t.Fatalf("RunnerPID = %d, want %d", st.RunnerPID, os.Getpid())
+	}
+	if st.RunnerStartedAt == "" || st.RunnerStartedAt == "2000-01-01T00:00:00Z" {
+		t.Fatalf("SetRunnerPID left stale/empty RunnerStartedAt=%q attached to new PID", st.RunnerStartedAt)
+	}
+}

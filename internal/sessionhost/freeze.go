@@ -102,6 +102,9 @@ func (h *Host) Freeze(ctx context.Context, reason string) ([]int, error) {
 	}
 	next := cloneState(h.state)
 	if pid > 0 {
+		if next.RunnerPID != pid {
+			next.RunnerStartedAt = processStartedAtToken(pid)
+		}
 		next.RunnerPID = pid
 	}
 	for _, p := range frozenPIDs {

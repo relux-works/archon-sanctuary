@@ -34,6 +34,67 @@ struct SessionProbe {
     host_code: Option<String>,
     state: Option<State>,
     state_error: Option<&'static str>,
+    /// `state.json` modification time (unix seconds) from the same open FD as the
+    /// decoded snapshot; dates legacy state that carries no `runner_started_at`.
+    state_mtime_secs: Option<i64>,
+    /// File owner UID of `state.json` (so cross-UID `sudo doctor` checks the
+    /// session owner's UID rather than root's euid).
+    state_owner_uid: Option<u32>,
+}
+
+impl SessionProbe {
+    /// Recorded runner PID (0 when no state is known).
+    fn runner_pid(&self) -> i64 {
+        self.state.as_ref().map_or(0, |s| s.runner_pid)
+    }
+
+    /// Three-valued identity-checked runner liveness.
+    async fn runner_liveness(&self) -> util::RunnerLiveness {
+        let Some(s) = self.state.as_ref() else {
+            return util::RunnerLiveness::Dead;
+        };
+        util::runner_liveness_async(
+            s.runner_pid,
+            s.runner_started_at.clone(),
+            self.state_owner_uid,
+            self.state_mtime_secs,
+            self.host_alive,
+        )
+        .await
+    }
+}
+
+/// Opens `state.json` once and reads both its metadata (mtime, owner UID) and
+/// bounded contents from the same file descriptor to avoid snapshot skew.
+fn read_state_snapshot(
+    path: &Path,
+) -> (Option<State>, Option<&'static str>, Option<i64>, Option<u32>) {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None, None, None),
+        Err(_) => return (None, Some("unreadable_state_json"), None, None),
+    };
+    let meta = file.metadata().ok();
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    let owner_uid = meta.as_ref().map(MetadataExt::uid);
+    let mut raw = Vec::new();
+    const MAX_STATE_BYTES: u64 = 1024 * 1024;
+    if file.take(MAX_STATE_BYTES + 1).read_to_end(&mut raw).is_err() {
+        return (None, Some("unreadable_state_json"), mtime, owner_uid);
+    }
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_STATE_BYTES {
+        return (None, Some("corrupt_state_json"), mtime, owner_uid);
+    }
+    match serde_json::from_slice::<State>(&raw) {
+        Ok(s) => (Some(s), None, mtime, owner_uid),
+        Err(_) => (None, Some("corrupt_state_json"), mtime, owner_uid),
+    }
 }
 
 fn session_dirs(home: &Path) -> Vec<(String, PathBuf)> {
@@ -63,14 +124,9 @@ async fn probe_session(execution: String, dir: PathBuf, timeout: Duration) -> Se
             Err(e) => host_code = Some(e.code().to_owned()),
         }
     }
-    let (file_state, state_error) = match std::fs::read(dir.join("state.json")) {
-        Ok(raw) => match serde_json::from_slice::<State>(&raw) {
-            Ok(s) => (Some(s), None),
-            Err(_) => (None, Some("corrupt_state_json")),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
-        Err(_) => (None, Some("unreadable_state_json")),
-    };
+    let state_path = dir.join("state.json");
+    let (file_state, state_error, state_mtime_secs, state_owner_uid) =
+        read_state_snapshot(&state_path);
     SessionProbe {
         execution,
         socket_exists,
@@ -78,10 +134,12 @@ async fn probe_session(execution: String, dir: PathBuf, timeout: Duration) -> Se
         host_code,
         state: live.or(file_state),
         state_error,
+        state_mtime_secs,
+        state_owner_uid,
     }
 }
 
-fn summary(p: &SessionProbe) -> Option<SessionSummary> {
+fn summary(p: &SessionProbe, runner_alive: bool) -> Option<SessionSummary> {
     let s = p.state.as_ref()?;
     Some(SessionSummary {
         execution: p.execution.clone(),
@@ -100,7 +158,7 @@ fn summary(p: &SessionProbe) -> Option<SessionSummary> {
             .map(|g| g.spec.objective.clone())
             .unwrap_or_default(),
         native_session: s.native_session.clone(),
-        runner_alive: util::pid_alive(s.runner_pid),
+        runner_alive,
         host_alive: p.host_alive,
         runner_pid: s.runner_pid,
         unstuck_count: i64::try_from(s.unstuck_events.len()).unwrap_or(i64::MAX),
@@ -120,7 +178,15 @@ pub(crate) async fn list_sessions(
         if active_only && !probe.host_alive {
             continue;
         }
-        if let Some(s) = summary(&probe) {
+        if probe.state.is_none() {
+            continue;
+        }
+        let runner_alive = match probe.runner_liveness().await {
+            util::RunnerLiveness::Alive => true,
+            util::RunnerLiveness::Dead => false,
+            util::RunnerLiveness::Unverifiable(_) => probe.host_alive,
+        };
+        if let Some(s) = summary(&probe, runner_alive) {
             out.push(s);
         }
     }
@@ -184,8 +250,9 @@ pub(crate) async fn run_doctor(opts: DoctorOptions) -> Result<DoctorReport, Tran
         if let Some(code) = p.state_error {
             findings.push(finding(code, "error", &execution, "state.json", "state.json cannot be decoded", "inspect or restore state.json"));
         }
-        let runner_pid = p.state.as_ref().map_or(0, |s| s.runner_pid);
-        let runner_alive = util::pid_alive(runner_pid);
+        let runner_pid = p.runner_pid();
+        let runner_liveness = p.runner_liveness().await;
+        let runner_alive = matches!(runner_liveness, util::RunnerLiveness::Alive);
         if p.socket_exists && !p.host_alive {
             let socket = dir.join("host.sock");
             match probe_socket(&socket).await {
@@ -207,15 +274,26 @@ pub(crate) async fn run_doctor(opts: DoctorOptions) -> Result<DoctorReport, Tran
                 )),
             }
         }
-        if !p.host_alive && runner_alive {
-            findings.push(finding(
-                "host_dead_runner_alive",
-                "error",
-                &execution,
-                &format!("pid {runner_pid}"),
-                "runner process outlived its host",
-                "restart the session to reclaim the runner",
-            ));
+        if !p.host_alive {
+            match &runner_liveness {
+                util::RunnerLiveness::Alive => findings.push(finding(
+                    "host_dead_runner_alive",
+                    "error",
+                    &execution,
+                    &format!("pid {runner_pid}"),
+                    "runner process outlived its host",
+                    "restart the session to reclaim the runner",
+                )),
+                util::RunnerLiveness::Unverifiable(reason) => findings.push(finding(
+                    "runner_identity_unverifiable",
+                    "error",
+                    &execution,
+                    &format!("pid {runner_pid}"),
+                    &format!("runner process exists but identity could not be verified ({reason})"),
+                    "inspect runner_started_at or process-probe availability on this host",
+                )),
+                util::RunnerLiveness::Dead => {}
+            }
         }
         let hooks = p.state.as_ref().map(|s| s.wake_hooks.as_slice().to_vec()).unwrap_or_default();
         for hook in &hooks {
@@ -309,15 +387,31 @@ fn which(binary: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// `HALIGWARD_RUNTIME_PROVIDER` > configured value > `haligward-pantheon`.
+/// Explicit `configured` override > `HALIGWARD_RUNTIME_PROVIDER` >
+/// `ARCHON_RUNTIME_PROVIDER` > `CURATOR_RUNTIME_PROVIDER` > `haligward-pantheon`
+/// (`SPEC-009` Section 4).
 pub fn resolve_runtime_provider(configured: Option<&str>) -> String {
-    std::env::var("HALIGWARD_RUNTIME_PROVIDER")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| configured.map(str::to_owned).filter(|v| !v.trim().is_empty()))
+    resolve_runtime_provider_with(configured, |key| std::env::var(key).ok())
+}
+
+fn resolve_runtime_provider_with(
+    configured: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+) -> String {
+    configured
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            [
+                "HALIGWARD_RUNTIME_PROVIDER",
+                "ARCHON_RUNTIME_PROVIDER",
+                "CURATOR_RUNTIME_PROVIDER",
+            ]
+            .into_iter()
+            .find_map(|key| env(key).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()))
+        })
         .unwrap_or_else(|| DEFAULT_RUNTIME_PROVIDER.to_owned())
-        .trim()
-        .to_owned()
 }
 
 fn shell_safe(value: &str) -> bool {
@@ -753,5 +847,53 @@ pub(crate) async fn run_supervise_daemon(home: PathBuf, interval: Duration) -> R
             };
             let _ = ControlClient::unix(socket, Duration::from_millis(200)).request(&req).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Claim: resolve_runtime_provider_with enforces SPEC-009 precedence:
+    // explicit configured value > HALIGWARD > ARCHON > CURATOR > default,
+    // ignoring blank/whitespace entries.
+    #[test]
+    fn runtime_provider_precedence_matches_spec_009() {
+        let all_env = |key: &str| match key {
+            "HALIGWARD_RUNTIME_PROVIDER" => Some("  /env/haligward  ".to_owned()),
+            "ARCHON_RUNTIME_PROVIDER" => Some("/env/archon".to_owned()),
+            "CURATOR_RUNTIME_PROVIDER" => Some("/env/curator".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_runtime_provider_with(Some(" /cli/override "), all_env),
+            "/cli/override"
+        );
+        assert_eq!(resolve_runtime_provider_with(Some("   "), all_env), "/env/haligward");
+        assert_eq!(resolve_runtime_provider_with(None, all_env), "/env/haligward");
+
+        let archon_and_curator = |key: &str| match key {
+            "HALIGWARD_RUNTIME_PROVIDER" => Some("  ".to_owned()),
+            "ARCHON_RUNTIME_PROVIDER" => Some("/env/archon".to_owned()),
+            "CURATOR_RUNTIME_PROVIDER" => Some("/env/curator".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_runtime_provider_with(None, archon_and_curator),
+            "/env/archon"
+        );
+
+        let curator_only = |key: &str| match key {
+            "CURATOR_RUNTIME_PROVIDER" => Some("/env/curator".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_runtime_provider_with(None, curator_only),
+            "/env/curator"
+        );
+        assert_eq!(
+            resolve_runtime_provider_with(None, |_| None),
+            DEFAULT_RUNTIME_PROVIDER
+        );
     }
 }

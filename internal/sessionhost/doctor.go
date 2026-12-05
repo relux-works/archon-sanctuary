@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -181,11 +182,30 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		}
 
 		// 2. Fallback to persisted state.json if host is not responding.
+		// Open once to keep mtime/owner UID and JSON contents from the same snapshot.
 		statePath := filepath.Join(paths.StateDir, "state.json")
-		if !haveState {
-			raw, err := os.ReadFile(statePath)
-			if err == nil {
-				if uerr := json.Unmarshal(raw, &liveState); uerr != nil {
+		var stateMtime time.Time
+		var hasStateMtime bool
+		var stateOwnerUID *uint32
+		if f, oerr := os.Open(statePath); oerr == nil {
+			if fi, serr := f.Stat(); serr == nil {
+				stateMtime = fi.ModTime()
+				hasStateMtime = true
+				if stSys, ok := fi.Sys().(*syscall.Stat_t); ok {
+					u := stSys.Uid
+					stateOwnerUID = &u
+				}
+			}
+			if !haveState {
+				raw, rerr := io.ReadAll(io.LimitReader(f, 1024*1024))
+				if rerr != nil {
+					addFinding(DoctorFinding{
+						Code:     "unreadable_state_json",
+						Severity: DoctorSeverityError,
+						Subject:  "state.json",
+						Detail:   rerr.Error(),
+					})
+				} else if uerr := json.Unmarshal(raw, &liveState); uerr != nil {
 					addFinding(DoctorFinding{
 						Code:     "corrupt_state_json",
 						Severity: DoctorSeverityError,
@@ -196,26 +216,31 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 				} else {
 					haveState = true
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				addFinding(DoctorFinding{
-					Code:     "unreadable_state_json",
-					Severity: DoctorSeverityError,
-					Subject:  "state.json",
-					Detail:   err.Error(),
-				})
 			}
+			_ = f.Close()
+		} else if !haveState && !errors.Is(oerr, os.ErrNotExist) {
+			addFinding(DoctorFinding{
+				Code:     "unreadable_state_json",
+				Severity: DoctorSeverityError,
+				Subject:  "state.json",
+				Detail:   oerr.Error(),
+			})
 		}
 
-		// 3. Check runner PID liveness and detect dead-host / stale-socket states.
+		// 3. Check runner PID identity/liveness and detect dead-host / stale-socket states.
 		runnerPID := 0
 		runnerAlive := false
+		runnerUnverifiable := ""
 		if haveState && liveState.RunnerPID > 0 {
 			runnerPID = liveState.RunnerPID
-			if proc, err := os.FindProcess(runnerPID); err == nil && proc != nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					runnerAlive = true
-				}
-			}
+			runnerAlive, runnerUnverifiable = runnerProcessLiveness(
+				runnerPID,
+				liveState.RunnerStartedAt,
+				stateOwnerUID,
+				stateMtime,
+				hasStateMtime,
+				hostAlive,
+			)
 		}
 
 		if opts.ActiveOnly && !hostAlive && !runnerAlive {
@@ -229,6 +254,14 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 				Subject:  "host.sock",
 				Detail:   fmt.Sprintf("runner pid=%d is alive but host.sock is unreachable", runnerPID),
 				Hint:     fmt.Sprintf("restart host supervision for %s or inspect %s", execID, filepath.Join(paths.SessionDir, "host.log")),
+			})
+		} else if !hostAlive && runnerUnverifiable != "" {
+			addFinding(DoctorFinding{
+				Code:     "runner_identity_unverifiable",
+				Severity: DoctorSeverityError,
+				Subject:  fmt.Sprintf("pid %d", runnerPID),
+				Detail:   fmt.Sprintf("runner process exists but identity could not be verified (%s)", runnerUnverifiable),
+				Hint:     fmt.Sprintf("inspect runner_started_at or process-probe availability for %s", execID),
 			})
 		} else if hostSockExists && !hostAlive {
 			addFinding(DoctorFinding{

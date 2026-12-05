@@ -29,6 +29,7 @@ func (h *Host) SetRunnerPID(pid int) {
 	if h.ctx.Err() == nil && h.err == nil && h.state.RunnerPID != pid {
 		next := cloneState(h.state)
 		next.RunnerPID = pid
+		next.RunnerStartedAt = processStartedAtToken(pid)
 		_ = h.persistLocked(next)
 	}
 }

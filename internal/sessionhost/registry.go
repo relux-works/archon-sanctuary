@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -89,6 +90,10 @@ func DefaultHomeDir() string {
 	if _, err := os.Stat(archonDir); err == nil {
 		return archonDir
 	}
+	curatorDir := filepath.Join(home, ".curator", "session-host")
+	if _, err := os.Stat(curatorDir); err == nil {
+		return curatorDir
+	}
 	return haligwardDir
 }
 
@@ -141,7 +146,24 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 		}
 		execID := entry.Name()
 		paths := ResolveSessionPaths(homeDir, execID, "", "", "")
-		stateRaw, err := os.ReadFile(filepath.Join(paths.StateDir, "state.json"))
+		statePath := filepath.Join(paths.StateDir, "state.json")
+		stateFile, err := os.Open(statePath)
+		if err != nil {
+			continue
+		}
+		var stateMtime time.Time
+		var hasMtime bool
+		var stateUID *uint32
+		if fi, serr := stateFile.Stat(); serr == nil {
+			stateMtime = fi.ModTime()
+			hasMtime = true
+			if stSys, ok := fi.Sys().(*syscall.Stat_t); ok {
+				u := stSys.Uid
+				stateUID = &u
+			}
+		}
+		stateRaw, err := io.ReadAll(io.LimitReader(stateFile, 1024*1024))
+		_ = stateFile.Close()
 		if err != nil {
 			continue
 		}
@@ -171,19 +193,12 @@ func ListSessions(homeDir string) ([]SessionSummary, error) {
 
 		if st.Mode == ModeInteractive && st.RunnerPID > 0 {
 			runnerPID = st.RunnerPID
-			runnerAlive = false
-			if proc, err := os.FindProcess(runnerPID); err == nil && proc != nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					runnerAlive = true
-				}
-			}
+			alive, unv := runnerProcessLiveness(runnerPID, st.RunnerStartedAt, stateUID, stateMtime, hasMtime, hostAlive)
+			runnerAlive = alive || (unv != "" && hostAlive)
 		} else if runnerPID == 0 && st.RunnerPID > 0 {
 			runnerPID = st.RunnerPID
-			if proc, err := os.FindProcess(runnerPID); err == nil && proc != nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					runnerAlive = true
-				}
-			}
+			alive, unv := runnerProcessLiveness(runnerPID, st.RunnerStartedAt, stateUID, stateMtime, hasMtime, hostAlive)
+			runnerAlive = alive || (unv != "" && hostAlive)
 		}
 
 		mode := st.Mode

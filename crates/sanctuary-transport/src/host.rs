@@ -730,6 +730,18 @@ impl Host {
         })
     }
 
+    /// Start identity token to persist with `runner_pid`: probed live process
+    /// identity, or empty string if the probe fails (never fabricates wall-clock
+    /// `now`, which could poison future liveness checks).
+    async fn runner_started_at_for(&self, pid: i64) -> String {
+        if pid <= 1 {
+            return String::new();
+        }
+        util::process_started_at_token_async(pid)
+            .await
+            .unwrap_or_default()
+    }
+
     /// Ensures a claimed runner link; returns runner health.
     async fn ensure_runner(&self) -> Result<bool, TransportError> {
         let mut link = self.runner.lock().await;
@@ -762,9 +774,16 @@ impl Host {
         }
         let instance = resp.instance.clone();
         let pid = resp.pid;
+        // Never probe an already-exited runner's PID (it may already have been recycled).
+        let started_at = if resp.exited {
+            String::new()
+        } else {
+            self.runner_started_at_for(pid).await
+        };
         self.commit(|_, s| {
             s.runner_instance = instance;
             s.runner_pid = pid;
+            s.runner_started_at = started_at;
             Ok(())
         })?;
         *link = Some(RunnerLink {
@@ -800,11 +819,13 @@ impl Host {
                     .filter(|(k, _)| {
                         !matches!(
                             k.as_str(),
-                            "HALIGWARD_SANCTUARY_DETACHED" | "ARCHON_SANCTUARY_DETACHED"
+                            "HALIGWARD_SANCTUARY_DETACHED"
+                                | "ARCHON_SANCTUARY_DETACHED"
+                                | "CURATOR_SANCTUARY_DETACHED"
                         )
                     })
                     .collect();
-                for prefix in ["HALIGWARD", "ARCHON"] {
+                for prefix in ["HALIGWARD", "ARCHON", "CURATOR"] {
                     env.push((
                         format!("{prefix}_SESSION_EXECUTION"),
                         self.cfg.execution.clone(),
@@ -820,8 +841,10 @@ impl Host {
                     scrollback_lines: scrollback,
                 })?;
                 let pid = session.pid();
+                let started_at = self.runner_started_at_for(pid).await;
                 self.commit(|_, s| {
                     s.runner_pid = pid;
+                    s.runner_started_at = started_at;
                     s.native_session = format!("native-{pid}");
                     Ok(())
                 })?;
@@ -838,8 +861,10 @@ impl Host {
                     tmux.start(&self.cfg.workspace, &command).await?;
                 }
                 if let Some(pid) = tmux.process_pid().await {
+                    let started_at = self.runner_started_at_for(pid).await;
                     self.commit(|_, s| {
                         s.runner_pid = pid;
+                        s.runner_started_at = started_at;
                         Ok(())
                     })?;
                 }
